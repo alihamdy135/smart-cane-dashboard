@@ -1,0 +1,15 @@
+[Unit]
+Description=Smart cane obstacle alerts and dashboard telemetry
+After=local-fs.target
+
+[Service]
+Type=simple
+User=cane
+WorkingDirectory=/opt/blind-cane/pi
+EnvironmentFile=-/etc/smart-cane.env
+ExecStart=/opt/blind-cane/pi/.venv/bin/python -u /opt/blind-cane/pi/cane.py --bundle /opt/blind-cane/model --gps /dev/serial0
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

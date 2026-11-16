@@ -1,0 +1,7 @@
+ultralytics==8.3.203
+onnx>=1.16,<1.20
+onnxslim>=0.1.50,<0.2
+onnxruntime
+pycocotools
+ipykernel
+nbconvert

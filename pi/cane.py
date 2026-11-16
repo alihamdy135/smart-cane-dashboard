@@ -1,0 +1,415 @@
+"""Run one smart cane. Local ranging and motor feedback run independently of cloud and vision."""
+import argparse
+import io
+import json
+import logging
+import math
+import os
+import queue
+import signal
+import subprocess
+import threading
+import time
+import urllib.request
+import wave
+from pathlib import Path
+
+LOG = logging.getLogger("cane")
+STOPPING = threading.Event()
+SPEECH = queue.Queue(maxsize=2)
+
+
+class State:
+    def __init__(self, config):
+        self.lock = threading.Lock()
+        self.range_updated = time.monotonic()
+        self.vision_updated = time.monotonic()
+        self.fix = None
+        self.fix_updated = None
+        self.route_updated = None
+        self.data = {
+            "schema": 1, "source": "bench" if config.bench else "hardware",
+            "rangeState": "unavailable", "distanceCm": None, "alert": "unknown",
+            "warnCm": config.warn_cm, "stopCm": config.stop_cm, "vibration": False,
+            "visionState": "starting" if config.bundle else "disabled",
+            "inferenceMs": None, "detections": [],
+            "gpsState": "searching" if config.gps else "disabled",
+            "routeState": "waiting" if config.route else "inactive",
+            "remainingM": None, "etaSec": None,
+            "audioState": "enabled" if config.speak else "disabled",
+        }
+
+    def update(self, **values):
+        with self.lock:
+            self.data.update(values)
+            if "rangeState" in values:
+                self.range_updated = time.monotonic()
+            if "visionState" in values:
+                self.vision_updated = time.monotonic()
+            if "routeState" in values:
+                self.route_updated = time.monotonic()
+
+    def set_fix(self, fix, status):
+        with self.lock:
+            self.fix = fix
+            self.fix_updated = time.monotonic()
+            self.data["gpsState"] = status
+
+    def current_fix(self):
+        with self.lock:
+            return self.fix if self.fix_updated and time.monotonic() - self.fix_updated < 6 else None
+
+    def snapshot(self):
+        with self.lock:
+            values = self.data.copy()
+            now = time.monotonic()
+            if values["source"] == "hardware" and now - self.range_updated > 0.45:
+                values.update(rangeState="unavailable", distanceCm=None, alert="unknown", vibration=False)
+            if values["visionState"] in ("starting", "ready") and now - self.vision_updated > 8:
+                values.update(visionState="unavailable", inferenceMs=None, detections=[])
+            if values["gpsState"] == "fixed" and now - self.fix_updated >= 6:
+                values["gpsState"] = "searching"
+            if values["routeState"] == "ready" and (
+                values["gpsState"] != "fixed" or now - self.route_updated > 60
+            ):
+                values.update(routeState="waiting", remainingM=None, etaSec=None)
+            return values
+
+
+def announce(text, config):
+    if config.speak:
+        try:
+            SPEECH.put_nowait(text)
+        except queue.Full:
+            pass
+
+
+def audio_loop(state, config):
+    while not STOPPING.is_set():
+        try:
+            text = SPEECH.get(timeout=0.5)
+        except queue.Empty:
+            continue
+        try:
+            pcm = subprocess.run(["espeak-ng", "--stdout", "-s", "145", text],
+                                 capture_output=True, timeout=7, check=True).stdout
+            subprocess.run(["aplay", "-q", "-D", config.playback_device], input=pcm,
+                           timeout=10, check=True)
+            state.update(audioState="enabled")
+        except (OSError, subprocess.SubprocessError):
+            state.update(audioState="error")
+            LOG.warning("Audio playback failed")
+
+
+def answer(state, config, intent):
+    current = state.snapshot()
+    if intent in ("distance", "status"):
+        distance = current["distanceCm"]
+        announce("Range sensor unavailable." if distance is None else
+                 f"Obstacle sensor reads {round(distance)} centimeters.", config)
+    elif intent == "objects":
+        objects = list(dict.fromkeys(item["label"] for item in current["detections"]))[:3]
+        if current["visionState"] != "ready":
+            announce("Camera detections are unavailable.", config)
+        else:
+            announce("I see " + ", ".join(objects) if objects else "No objects recognized.", config)
+    else:
+        meters, seconds = current["remainingM"], current["etaSec"]
+        if meters is None:
+            announce("Route unavailable. GPS is " + current["gpsState"] + ".", config)
+        else:
+            announce(f"About {round(meters)} meters remaining and {math.ceil(seconds / 60)} minutes to arrival.", config)
+
+
+def voice_loop(state, config, button):
+    try:
+        from vosk import KaldiRecognizer, Model
+        model = Model(str(config.vosk_model))
+    except (OSError, RuntimeError, ImportError) as exc:
+        LOG.error("Voice recognition disabled: %s", exc)
+        if button:
+            button.when_pressed = lambda: answer(state, config, "navigation")
+        return
+    while not STOPPING.wait(0.1):
+        if not button.is_pressed:
+            continue
+        try:
+            recording = subprocess.run(
+                ["arecord", "-q", "-D", config.capture_device, "-f", "S16_LE",
+                 "-r", "16000", "-c", "1", "-d", "3", "-t", "wav", "-"],
+                capture_output=True, timeout=6, check=True).stdout
+            with wave.open(io.BytesIO(recording), "rb") as audio:
+                recognizer = KaldiRecognizer(model, 16000,
+                                             '["distance", "objects", "navigation", "status", "[unk]"]')
+                complete = recognizer.AcceptWaveform(audio.readframes(audio.getnframes()))
+                result = recognizer.Result() if complete else recognizer.FinalResult()
+            words = json.loads(result).get("text", "").split()
+            intent = next((word for word in words if word in {"distance", "objects", "navigation", "status"}), None)
+            if intent:
+                answer(state, config, intent)
+            else:
+                announce("Try distance, objects, or navigation.", config)
+        except (OSError, subprocess.SubprocessError, wave.Error, EOFError, ValueError):
+            LOG.warning("Microphone capture failed")
+            announce("Microphone unavailable.", config)
+        while button.is_pressed and not STOPPING.wait(0.1):
+            pass
+
+
+def vision_loop(state, config):
+    try:
+        import cv2
+        from detector import Detector
+
+        cv2.setNumThreads(1)
+        detector = Detector(config.bundle)
+        camera = None
+        if config.image:
+            frame = cv2.imread(str(config.image))
+            if frame is None:
+                raise ValueError("Cannot open the selected test image")
+        else:
+            from picamera2 import Picamera2
+            camera = Picamera2()
+            camera.configure(camera.create_video_configuration(
+                main={"size": (640, 480), "format": "RGB888"}, buffer_count=2))
+            camera.start()
+        try:
+            while not STOPPING.is_set():
+                frame = camera.capture_array("main") if camera else frame
+                detections, latency = detector.predict(frame)
+                state.update(visionState="ready", detections=detections, inferenceMs=latency)
+                if STOPPING.wait(config.vision_interval):
+                    break
+        finally:
+            if camera is not None:
+                camera.close()
+    except Exception:
+        state.update(visionState="unavailable", detections=[], inferenceMs=None)
+        LOG.exception("Vision unavailable")
+
+
+def gps_loop(state, device):
+    try:
+        import pynmea2
+        import serial
+
+        with serial.Serial(device, 9600, timeout=1) as port:
+            while not STOPPING.is_set():
+                line = port.readline().decode("ascii", errors="ignore").strip()
+                if line[3:6] != "RMC":
+                    continue
+                try:
+                    message = pynmea2.parse(line, check=True)
+                    if message.status == "A" and message.lat and message.lon:
+                        state.set_fix((message.latitude, message.longitude), "fixed")
+                    else:
+                        state.set_fix(None, "searching")
+                except pynmea2.ParseError:
+                    continue
+    except Exception:
+        state.set_fix(None, "unavailable")
+        LOG.exception("GPS unavailable")
+
+
+def route_loop(state, base_url, destination):
+    dest_lat, dest_lon = destination
+    while not STOPPING.is_set():
+        fix = state.current_fix()
+        if fix is None:
+            state.update(routeState="waiting", remainingM=None, etaSec=None)
+            STOPPING.wait(3)
+            continue
+        latitude, longitude = fix
+        url = (f"{base_url.rstrip('/')}/route/v1/foot/"
+               f"{longitude:.6f},{latitude:.6f};{dest_lon:.6f},{dest_lat:.6f}?overview=false")
+        try:
+            with urllib.request.urlopen(url, timeout=5) as response:
+                routes = json.load(response)["routes"]
+            meters = float(routes[0]["distance"])
+            seconds = float(routes[0]["duration"])
+            if not 0 <= meters <= 10000000 or not 0 <= seconds <= 604800:
+                raise ValueError("Route metrics out of bounds")
+            state.update(routeState="ready", remainingM=meters, etaSec=seconds)
+        except (OSError, KeyError, ValueError, IndexError, TypeError):
+            state.update(routeState="unavailable", remainingM=None, etaSec=None)
+            LOG.warning("Routing endpoint unavailable or destination unreachable")
+        STOPPING.wait(25)
+
+
+def telemetry_loop(state, config):
+    while not STOPPING.is_set():
+        payload = json.dumps(state.snapshot(), allow_nan=False).encode()
+        request = urllib.request.Request(
+            config.url.rstrip("/") + "/api/telemetry", data=payload,
+            headers={"Content-Type": "application/json", "Authorization": "Bearer " + config.key})
+        try:
+            with urllib.request.urlopen(request, timeout=6) as response:
+                LOG.info("Dashboard upload HTTP %s", response.status)
+        except OSError as exc:
+            LOG.warning("Dashboard upload unavailable (%s)", exc)
+        STOPPING.wait(config.telemetry_interval)
+
+
+def ranges(config, state):
+    import board
+    import adafruit_vl53l1x
+    from gpiozero import OutputDevice
+    with OutputDevice(config.motor_gpio, initial_value=False) as motor:
+        sensor = adafruit_vl53l1x.VL53L1X(board.I2C())
+        sensor.distance_mode = 2
+        sensor.timing_budget = 50
+        sensor.start_ranging()
+        last_valid = 0
+        distance = None
+        previous = None
+        try:
+            while not STOPPING.wait(0.025):
+                now = time.monotonic()
+                try:
+                    if sensor.data_ready:
+                        try:
+                            reading = sensor.distance
+                        finally:
+                            sensor.clear_interrupt()
+                        distance = float(reading) if reading is not None and 0 <= reading <= 400 else None
+                        if distance is not None:
+                            last_valid = now
+                    if now - last_valid > 0.30:
+                        distance = None
+                except (OSError, RuntimeError):
+                    distance = None
+                    last_valid = 0
+                alert = range_alert(distance, config)
+                vibrating = alert in ("caution", "stop")
+                motor.value = alert == "stop" or (alert == "caution" and now % 0.55 < 0.17)
+                if alert != previous:
+                    message = {"unknown": "Range sensor unavailable.", "stop": "Close obstacle."}.get(alert)
+                    if message:
+                        announce(message, config)
+                    previous = alert
+                state.update(rangeState="ready" if distance is not None else "unavailable",
+                             distanceCm=distance, alert=alert, vibration=vibrating)
+        finally:
+            motor.off()
+            sensor.stop_ranging()
+
+
+def range_alert(distance, config):
+    if distance is None:
+        return "unknown"
+    if distance <= config.stop_cm:
+        return "stop"
+    if distance <= config.warn_cm:
+        return "caution"
+    return "clear"
+
+
+def bench_loop(state, config):
+    distances = (230, 130, 62, None, 185)
+    index = 0
+    while not STOPPING.is_set():
+        distance = distances[index % len(distances)]
+        alert = range_alert(distance, config)
+        state.update(rangeState="ready" if distance is not None else "unavailable",
+                     distanceCm=distance, alert=alert, vibration=alert in ("caution", "stop"))
+        LOG.info("Bench snapshot: %s", json.dumps(state.snapshot()))
+        index += 1
+        if STOPPING.wait(12):
+            return
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bench", action="store_true", help="Exercise telemetry without touching hardware")
+    parser.add_argument("--bundle", type=Path, help="Directory containing model.json and cane.onnx")
+    parser.add_argument("--image", type=Path, help="Optional bench test image")
+    parser.add_argument("--gps", help="GPS serial device, for example /dev/serial0")
+    parser.add_argument("--warn-cm", type=int, default=150)
+    parser.add_argument("--stop-cm", type=int, default=80)
+    parser.add_argument("--motor-gpio", type=int, default=17)
+    parser.add_argument("--button-gpio", type=int, default=23)
+    parser.add_argument("--speak", action="store_true", help="Enable offline text-to-speech")
+    parser.add_argument("--playback-device", default="default")
+    parser.add_argument("--capture-device", default="default")
+    parser.add_argument("--vosk-model", type=Path)
+    parser.add_argument("--route", help="HTTPS endpoint backed by a walking/foot OSRM profile")
+    parser.add_argument("--destination", type=float, nargs=2, metavar=("LAT", "LON"))
+    parser.add_argument("--vision-interval", type=float, default=0.8)
+    parser.add_argument("--telemetry-interval", type=int, default=25)
+    config = parser.parse_args()
+    config.url = os.environ.get("CANE_DASHBOARD_URL")
+    config.key = os.environ.get("CANE_DEVICE_KEY")
+    if not 1 <= config.stop_cm < config.warn_cm <= 400:
+        parser.error("Expected 1 <= stop cm < warn cm <= 400")
+    if config.image and not (config.bench and config.bundle):
+        parser.error("--image requires --bench and --bundle")
+    if config.bench and (config.gps or config.route or config.speak or (config.bundle and not config.image)):
+        parser.error("--bench does not open the camera, microphone, GPS or other hardware")
+    if config.vosk_model and not config.speak:
+        parser.error("--vosk-model requires --speak")
+    if config.route and (not config.route.startswith("https://") or not config.gps or not config.destination):
+        parser.error("Routing requires an HTTPS URL, --gps and --destination LAT LON")
+    if config.destination and (not config.route or not (
+        -90 <= config.destination[0] <= 90 and -180 <= config.destination[1] <= 180
+    )):
+        parser.error("Destination requires a route endpoint and valid latitude/longitude")
+    if bool(config.url) != bool(config.key):
+        parser.error("Set both CANE_DASHBOARD_URL and CANE_DEVICE_KEY for live telemetry")
+    if config.url and not config.url.startswith("https://"):
+        parser.error("CANE_DASHBOARD_URL must start with https://")
+    if not 0.1 <= config.vision_interval <= 5 or not 5 <= config.telemetry_interval <= 40:
+        parser.error("Vision interval must be 0.1–5 seconds and telemetry interval 5–40 seconds")
+    return config
+
+
+def start(target, *args):
+    thread = threading.Thread(target=target, args=args, daemon=True)
+    thread.start()
+    return thread
+
+
+def main():
+    config = parse_args()
+    signal.signal(signal.SIGTERM, lambda *_: STOPPING.set())
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    state = State(config)
+    button = None
+    if config.bundle:
+        start(vision_loop, state, config)
+    if config.gps:
+        start(gps_loop, state, config.gps)
+    if config.route:
+        start(route_loop, state, config.route, config.destination)
+    if config.speak:
+        from gpiozero import Button
+        button = Button(config.button_gpio, pull_up=True, bounce_time=0.1)
+        start(audio_loop, state, config)
+        if config.vosk_model:
+            start(voice_loop, state, config, button)
+        else:
+            button.when_pressed = lambda: answer(state, config, "navigation")
+    try:
+        # Initialize the bench feed before publishing so its first snapshot has a reading.
+        if config.bench:
+            state.update(rangeState="ready", distanceCm=230, alert=range_alert(230, config),
+                         vibration=range_alert(230, config) in ("caution", "stop"))
+            worker = start(bench_loop, state, config)
+            if config.url:
+                start(telemetry_loop, state, config)
+            while worker.is_alive():
+                worker.join(timeout=0.5)
+        else:
+            if config.url:
+                start(telemetry_loop, state, config)
+            ranges(config, state)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        STOPPING.set()
+        if button is not None:
+            button.close()
+
+
+if __name__ == "__main__":
+    main()
