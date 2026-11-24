@@ -22,3 +22,5 @@ Download [`Smart_Cane_Final_Results.zip`](Smart_Cane_Final_Results.zip) for CSV 
 ## Optional cloud API keys
 
 The two cloud providers have not been selected. `cloud_models.env.example` includes empty placeholders only. Copy it to a local `.env`, choose providers, then fill in the keys privately. Never commit real keys.
+
+Class-level result availability: the saved detector run includes AP values for seven priority classes. The remaining 73 class-specific AP values were not exported; the aggregate mAP still covers the full 80-class COCO evaluation.
