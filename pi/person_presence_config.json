@@ -1,0 +1,4 @@
+{
+  "threshold": 0.15,
+  "task": "binary_frame_person_presence"
+}
