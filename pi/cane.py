@@ -1,4 +1,3 @@
-/home/alihamdi/.bash_profile: line 13: /home/alihamdi/.cargo/env: No such file or directory
 """Run one smart cane. Local ranging and audio feedback run independently of cloud and vision."""
 import argparse
 import base64

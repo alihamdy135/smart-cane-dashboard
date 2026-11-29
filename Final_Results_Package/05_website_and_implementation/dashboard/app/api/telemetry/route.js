@@ -1,4 +1,3 @@
-/home/alihamdi/.bash_profile: line 13: /home/alihamdi/.cargo/env: No such file or directory
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { cameraCollection, telemetryCollection } from '../../../lib/mongodb.mjs';
 import { sanitize, sanitizeDetections } from './schema.mjs';

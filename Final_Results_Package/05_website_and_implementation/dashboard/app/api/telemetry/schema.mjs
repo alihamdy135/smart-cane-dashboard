@@ -1,4 +1,3 @@
-/home/alihamdi/.bash_profile: line 13: /home/alihamdi/.cargo/env: No such file or directory
 function must(condition) {
   if (!condition) throw new Error('invalid snapshot');
 }

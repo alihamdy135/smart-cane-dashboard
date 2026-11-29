@@ -1,4 +1,3 @@
-/home/alihamdi/.bash_profile: line 13: /home/alihamdi/.cargo/env: No such file or directory
 # Smart Cane | Raspberry Pi 2 Model B deployment
 
 Project source is `Cap.pdf`. Configure the dashboard using [the Next.js and MongoDB setup](dashboard/README.md).

@@ -1,4 +1,3 @@
-/home/alihamdi/.bash_profile: line 13: /home/alihamdi/.cargo/env: No such file or directory
 # Cane Monitor dashboard
 
 The Next.js dashboard shows the cane's obstacle range, range alert, latest USB camera frame, frame-aligned object detections, inference latency and result age, GPS and route status, plus audio and voice feedback. Demo mode uses simulated telemetry. Live mode stores incoming snapshots in MongoDB and displays the latest six. Each snapshot expires after seven days. The Raspberry Pi 2 camera test measured about 30 seconds for one inference, so its object detection is delayed and must not be treated as real-time guidance.
