@@ -43,6 +43,11 @@ function time(value) {
 function distance(value) {
   return value == null ? '—' : value >= 1000 ? `${(value / 1000).toFixed(2)} km` : `${Math.round(value)} m`;
 }
+function gpsPosition(latitude, longitude) {
+  return Number.isFinite(latitude) && Number.isFinite(longitude)
+    ? `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`
+    : 'No fix';
+}
 function Status({ label, value }) {
   return <div className="statusRow"><span>{label}</span><strong>{value}</strong></div>;
 }
@@ -202,7 +207,7 @@ export default function Dashboard() {
       <section className="panel">
         <div className="panelHeading"><div><h2>Device pipeline</h2><p>Input, processing and feedback</p></div></div>
         <div className="pipeline">
-          <div className="pipelineStep"><div className="stepIcon"><Icon name="range"/></div><div><h3>Sensor input</h3><Status label="Distance sensor" value={pretty(current?.rangeState)}/><Status label="GPS fix" value={pretty(current?.gpsState)}/></div></div>
+          <div className="pipelineStep"><div className="stepIcon"><Icon name="range"/></div><div><h3>Sensor input</h3><Status label="Distance sensor" value={pretty(current?.rangeState)}/><Status label="GPS fix" value={pretty(current?.gpsState)}/><Status label="GPS coordinates" value={gpsPosition(current?.gpsLatitude, current?.gpsLongitude)}/></div></div>
           <div className="pipelineStep"><div className="stepIcon"><Icon name="camera"/></div><div><h3>On-device processing</h3><Status label="Object detector" value={pretty(current?.visionState)}/><Status label="Route status" value={pretty(current?.routeState)}/></div></div>
           <div className="pipelineStep"><div className="stepIcon"><Icon name="sound"/></div><div><h3>User feedback</h3><Status label="Voice output" value={pretty(current?.audioState)}/></div></div>
         </div>
