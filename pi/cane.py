@@ -34,6 +34,7 @@ class State:
             "visionState": "starting" if config.bundle else "disabled",
             "inferenceMs": None, "detections": [],
             "gpsState": "searching" if config.gps else "disabled",
+            "gpsLatitude": None, "gpsLongitude": None,
             "routeState": "waiting" if config.route else "inactive",
             "remainingM": None, "etaSec": None,
             "audioState": "enabled" if config.speak else "disabled",
@@ -54,6 +55,8 @@ class State:
             self.fix = fix
             self.fix_updated = time.monotonic()
             self.data["gpsState"] = status
+            self.data["gpsLatitude"] = fix[0] if fix else None
+            self.data["gpsLongitude"] = fix[1] if fix else None
 
     def current_fix(self):
         with self.lock:
@@ -68,7 +71,7 @@ class State:
             if values["visionState"] in ("starting", "ready") and now - self.vision_updated > 8:
                 values.update(visionState="unavailable", inferenceMs=None, detections=[])
             if values["gpsState"] == "fixed" and now - self.fix_updated >= 6:
-                values["gpsState"] = "searching"
+                values.update(gpsState="searching", gpsLatitude=None, gpsLongitude=None)
             if values["routeState"] == "ready" and (
                 values["gpsState"] != "fixed" or now - self.route_updated > 60
             ):
