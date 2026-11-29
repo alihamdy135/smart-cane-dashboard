@@ -100,7 +100,7 @@ export async function POST(request) {
       visionState = payload?.visionState ?? 'starting';
       detections = sanitizeDetections(payload?.detections ?? [], visionState);
       inferenceMs = payload?.inferenceMs ?? null;
-      if (inferenceMs !== null && (!Number.isFinite(inferenceMs) || inferenceMs < 0 || inferenceMs > 60000)) {
+      if (inferenceMs !== null && (!Number.isFinite(inferenceMs) || inferenceMs < 0 || inferenceMs > 300000)) {
         throw new Error('Invalid inference time.');
       }
       inferenceAgeMs = payload?.inferenceAgeMs ?? null;

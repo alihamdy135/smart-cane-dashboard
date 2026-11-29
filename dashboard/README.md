@@ -1,6 +1,6 @@
 # Cane Monitor dashboard
 
-The Next.js dashboard shows the cane's obstacle range, range alert, latest USB camera frame, frame-aligned object detections, inference latency and result age, GPS and route status, plus audio and voice feedback. Demo mode uses simulated telemetry. Live mode stores incoming snapshots in MongoDB and displays the latest six. Each snapshot expires after seven days. The Raspberry Pi 2 camera test measured about 30 seconds for one inference, so its object detection is delayed and must not be treated as real-time guidance.
+The Next.js dashboard shows the cane's obstacle range, range alert, latest USB camera frame, frame-aligned object detections, inference latency and result age, GPS and route status, plus audio and voice feedback. Demo mode uses simulated telemetry. Live mode stores incoming snapshots in MongoDB and displays the latest six. Each snapshot expires after seven days. Pi 2 measurements were 30.3 seconds in one standalone run and 116.1–116.2 seconds in two telemetry service runs. Object detection is delayed and must not be treated as real-time guidance.
 
 ## Local development
 

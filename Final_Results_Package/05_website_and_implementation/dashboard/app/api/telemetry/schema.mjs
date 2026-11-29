@@ -69,7 +69,7 @@ export function sanitize(value) {
     remainingM, etaSec,
     audioState: choice(value.audioState, ['enabled', 'disabled', 'error']),
     audioMessage: spokenMessage(value.audioMessage ?? ''),
-    inferenceMs: optional(value.inferenceMs, 0, 60000),
+    inferenceMs: optional(value.inferenceMs, 0, 300000),
     inferenceAgeMs: optional(value.inferenceAgeMs, 0, 3600000),
     detections: sanitizeDetections(value.detections, visionState),
   };
