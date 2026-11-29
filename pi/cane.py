@@ -1,4 +1,4 @@
-"""Run one smart cane. Local ranging and motor feedback run independently of cloud and vision."""
+"""Run one smart cane. Local ranging and audio feedback run independently of cloud and vision."""
 import argparse
 import io
 import json
@@ -30,7 +30,7 @@ class State:
         self.data = {
             "schema": 1, "source": "bench" if config.bench else "hardware",
             "rangeState": "unavailable", "distanceCm": None, "alert": "unknown",
-            "warnCm": config.warn_cm, "stopCm": config.stop_cm, "vibration": False,
+            "warnCm": config.warn_cm, "stopCm": config.stop_cm,
             "visionState": "starting" if config.bundle else "disabled",
             "inferenceMs": None, "detections": [],
             "gpsState": "searching" if config.gps else "disabled",
@@ -64,7 +64,7 @@ class State:
             values = self.data.copy()
             now = time.monotonic()
             if values["source"] == "hardware" and now - self.range_updated > 0.45:
-                values.update(rangeState="unavailable", distanceCm=None, alert="unknown", vibration=False)
+                values.update(rangeState="unavailable", distanceCm=None, alert="unknown")
             if values["visionState"] in ("starting", "ready") and now - self.vision_updated > 8:
                 values.update(visionState="unavailable", inferenceMs=None, detections=[])
             if values["gpsState"] == "fixed" and now - self.fix_updated >= 6:
@@ -240,9 +240,16 @@ def route_loop(state, base_url, destination):
 def telemetry_loop(state, config):
     while not STOPPING.is_set():
         payload = json.dumps(state.snapshot(), allow_nan=False).encode()
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": "Bearer " + config.key,
+        }
+        protection_bypass = os.environ.get("CANE_VERCEL_BYPASS")
+        if protection_bypass:
+            headers["x-vercel-protection-bypass"] = protection_bypass
         request = urllib.request.Request(
             config.url.rstrip("/") + "/api/telemetry", data=payload,
-            headers={"Content-Type": "application/json", "Authorization": "Bearer " + config.key})
+            headers=headers)
         try:
             with urllib.request.urlopen(request, timeout=6) as response:
                 LOG.info("Dashboard upload HTTP %s", response.status)
@@ -254,45 +261,41 @@ def telemetry_loop(state, config):
 def ranges(config, state):
     import board
     import adafruit_vl53l1x
-    from gpiozero import OutputDevice
-    with OutputDevice(config.motor_gpio, initial_value=False) as motor:
-        sensor = adafruit_vl53l1x.VL53L1X(board.I2C())
-        sensor.distance_mode = 2
-        sensor.timing_budget = 50
-        sensor.start_ranging()
-        last_valid = 0
-        distance = None
-        previous = None
-        try:
-            while not STOPPING.wait(0.025):
-                now = time.monotonic()
-                try:
-                    if sensor.data_ready:
-                        try:
-                            reading = sensor.distance
-                        finally:
-                            sensor.clear_interrupt()
-                        distance = float(reading) if reading is not None and 0 <= reading <= 400 else None
-                        if distance is not None:
-                            last_valid = now
-                    if now - last_valid > 0.30:
-                        distance = None
-                except (OSError, RuntimeError):
+
+    sensor = adafruit_vl53l1x.VL53L1X(board.I2C())
+    sensor.distance_mode = 2
+    sensor.timing_budget = 50
+    sensor.start_ranging()
+    last_valid = 0
+    distance = None
+    previous = None
+    try:
+        while not STOPPING.wait(0.025):
+            now = time.monotonic()
+            try:
+                if sensor.data_ready:
+                    try:
+                        reading = sensor.distance
+                    finally:
+                        sensor.clear_interrupt()
+                    distance = float(reading) if reading is not None and 0 <= reading <= 400 else None
+                    if distance is not None:
+                        last_valid = now
+                if now - last_valid > 0.30:
                     distance = None
-                    last_valid = 0
-                alert = range_alert(distance, config)
-                vibrating = alert in ("caution", "stop")
-                motor.value = alert == "stop" or (alert == "caution" and now % 0.55 < 0.17)
-                if alert != previous:
-                    message = {"unknown": "Range sensor unavailable.", "stop": "Close obstacle."}.get(alert)
-                    if message:
-                        announce(message, config)
-                    previous = alert
-                state.update(rangeState="ready" if distance is not None else "unavailable",
-                             distanceCm=distance, alert=alert, vibration=vibrating)
-        finally:
-            motor.off()
-            sensor.stop_ranging()
+            except (OSError, RuntimeError):
+                distance = None
+                last_valid = 0
+            alert = range_alert(distance, config)
+            if alert != previous:
+                message = {"unknown": "Range sensor unavailable.", "stop": "Close obstacle."}.get(alert)
+                if message:
+                    announce(message, config)
+                previous = alert
+            state.update(rangeState="ready" if distance is not None else "unavailable",
+                         distanceCm=distance, alert=alert)
+    finally:
+        sensor.stop_ranging()
 
 
 def range_alert(distance, config):
@@ -312,7 +315,7 @@ def bench_loop(state, config):
         distance = distances[index % len(distances)]
         alert = range_alert(distance, config)
         state.update(rangeState="ready" if distance is not None else "unavailable",
-                     distanceCm=distance, alert=alert, vibration=alert in ("caution", "stop"))
+                     distanceCm=distance, alert=alert)
         LOG.info("Bench snapshot: %s", json.dumps(state.snapshot()))
         index += 1
         if STOPPING.wait(12):
@@ -327,7 +330,6 @@ def parse_args():
     parser.add_argument("--gps", help="GPS serial device, for example /dev/serial0")
     parser.add_argument("--warn-cm", type=int, default=150)
     parser.add_argument("--stop-cm", type=int, default=80)
-    parser.add_argument("--motor-gpio", type=int, default=17)
     parser.add_argument("--button-gpio", type=int, default=23)
     parser.add_argument("--speak", action="store_true", help="Enable offline text-to-speech")
     parser.add_argument("--playback-device", default="default")
@@ -392,8 +394,7 @@ def main():
     try:
         # Initialize the bench feed before publishing so its first snapshot has a reading.
         if config.bench:
-            state.update(rangeState="ready", distanceCm=230, alert=range_alert(230, config),
-                         vibration=range_alert(230, config) in ("caution", "stop"))
+            state.update(rangeState="ready", distanceCm=230, alert=range_alert(230, config))
             worker = start(bench_loop, state, config)
             if config.url:
                 start(telemetry_loop, state, config)
