@@ -196,6 +196,17 @@ def voice_loop(state, config, button):
 
 def vision_loop(state, config):
     try:
+        try:
+            available_cpus = sorted(os.sched_getaffinity(0))
+            if len(available_cpus) > 1:
+                vision_cpu = available_cpus[-1]
+                os.sched_setaffinity(0, {vision_cpu})
+                LOG.info("YOLO inference limited to CPU %d", vision_cpu)
+            os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
+            LOG.info("YOLO inference thread lowered to nice 10 to favor sensor/audio threads")
+        except (AttributeError, OSError) as exc:
+            LOG.warning("Could not lower YOLO CPU scheduling priority: %s", exc)
+
         import cv2
         from detector import Detector
 
@@ -549,7 +560,8 @@ def parse_args():
     parser.add_argument("--vosk-model", type=Path)
     parser.add_argument("--route", help="HTTPS endpoint backed by a walking/foot OSRM profile")
     parser.add_argument("--destination", type=float, nargs=2, metavar=("LAT", "LON"))
-    parser.add_argument("--vision-interval", type=float, default=0.8)
+    parser.add_argument("--vision-interval", type=float, default=30.0,
+                        help="Seconds to pause after each YOLO inference (default: 30)")
     parser.add_argument("--telemetry-interval", type=int, default=25)
     config = parser.parse_args()
     config.url = os.environ.get("CANE_DASHBOARD_URL")
@@ -572,8 +584,8 @@ def parse_args():
         parser.error("Set both CANE_DASHBOARD_URL and CANE_DEVICE_KEY for live telemetry")
     if config.url and not config.url.startswith("https://"):
         parser.error("CANE_DASHBOARD_URL must start with https://")
-    if not 0.1 <= config.vision_interval <= 5 or not 5 <= config.telemetry_interval <= 40:
-        parser.error("Vision interval must be 0.1–5 seconds and telemetry interval 5–40 seconds")
+    if not 0.1 <= config.vision_interval <= 300 or not 5 <= config.telemetry_interval <= 40:
+        parser.error("Vision interval must be 0.1–300 seconds and telemetry interval 5–40 seconds")
     return config
 
 
