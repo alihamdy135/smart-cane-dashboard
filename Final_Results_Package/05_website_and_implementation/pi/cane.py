@@ -388,6 +388,8 @@ def announce_live_status(state, config):
     objects = tuple(dict.fromkeys(item["label"] for item in detections))[:3]
     signature = (current["alert"], current["visionState"], objects)
     now = time.monotonic()
+    if current["alert"] == "unknown" and current["visionState"] == "starting":
+        return
     with ANNOUNCEMENT_LOCK:
         if signature == LAST_ANNOUNCEMENT_SIGNATURE:
             return
