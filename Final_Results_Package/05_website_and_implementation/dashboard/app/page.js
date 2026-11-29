@@ -308,14 +308,13 @@ export default function Dashboard() {
       </div>
       {mode === 'live' && viewerKey && preview
         ? <div className="cameraViews">
-          <div>
-            <h3 className="cameraViewTitle">Latest camera frame</h3>
-            <img className="liveCamera" src={`data:image/jpeg;base64,${preview.jpeg}`} alt="Latest live view from the smart cane camera"/>
-          </div>
           {preview.inferenceJpeg && <div className="analyzedView">
             <div className="analysisHeading">
-              <h3 className="cameraViewTitle">Frame analyzed by the model</h3>
-              <span>Captured {seconds(preview.inferenceAgeMs)} ago · inference {milliseconds(preview.inferenceMs)}</span>
+              <h3 className="cameraViewTitle">YOLOv8n analyzed frame · bounding boxes</h3>
+              <span className={preview.inferenceAgeMs > 30000 ? 'analysisAgeWarning' : ''}>
+                {preview.inferenceAgeMs > 30000 ? 'STALE result · ' : ''}
+                Captured {seconds(preview.inferenceAgeMs)} ago · inference {milliseconds(preview.inferenceMs)}
+              </span>
             </div>
             <div className="liveCameraFrame">
               <img className="liveCamera" src={`data:image/jpeg;base64,${preview.inferenceJpeg}`} alt="Camera frame used for the latest object detection"/>
@@ -330,6 +329,10 @@ export default function Dashboard() {
               </div>
             </div>
           </div>}
+          <div>
+            <h3 className="cameraViewTitle">Latest live camera stream</h3>
+            <img className="liveCamera" src={`data:image/jpeg;base64,${preview.jpeg}`} alt="Latest live view from the smart cane camera"/>
+          </div>
         </div>
         : <div className="frame">
           {mode === 'demo' && detections.map(({ box, label, confidence }, index) => {

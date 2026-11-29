@@ -18,6 +18,7 @@
 .cameraViewTitle{font-size:14px;margin:0 0 8px}
 .analysisHeading{display:flex;align-items:baseline;justify-content:space-between;gap:12px;margin-bottom:8px;color:var(--muted);font-size:12px}
 .analysisHeading .cameraViewTitle{color:var(--text)}
+.analysisAgeWarning{color:var(--red);font-weight:750}
 .analyzedView{padding-top:14px;border-top:1px solid var(--edge)}
 .cameraViews>.liveCamera{margin:0}
 .cameraViews>div:first-child>.liveCamera{width:min(100%,720px)}
