@@ -1,15 +1,17 @@
 [Unit]
 Description=Smart cane obstacle alerts and dashboard telemetry
-After=local-fs.target
+Wants=network-online.target
+After=network-online.target
 
 [Service]
 Type=simple
-User=cane
-WorkingDirectory=/opt/blind-cane/pi
+User=capo
+SupplementaryGroups=i2c dialout
+WorkingDirectory=/home/capo/smart-cane-dashboard/pi
 EnvironmentFile=-/etc/smart-cane.env
-ExecStart=/opt/blind-cane/pi/.venv/bin/python -u /opt/blind-cane/pi/cane.py --bundle /opt/blind-cane/model --gps /dev/serial0
-Restart=on-failure
-RestartSec=3
+ExecStart=/home/capo/vl53-env/bin/python -u /home/capo/smart-cane-dashboard/pi/cane.py --gps /dev/serial0 --telemetry-interval 10
+Restart=always
+RestartSec=10
 
 [Install]
 WantedBy=multi-user.target
