@@ -40,8 +40,11 @@ function pretty(value) {
 function time(value) {
   return value ? new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '—';
 }
-function distance(value) {
-  return value == null ? '—' : value >= 1000 ? `${(value / 1000).toFixed(2)} km` : `${Math.round(value)} m`;
+function milliseconds(value) {
+  return value == null ? '—' : `${Math.round(value)} ms`;
+}
+function seconds(value) {
+  return value == null ? '—' : `${(value / 1000).toFixed(1)} s`;
 }
 function gpsPosition(latitude, longitude) {
   return Number.isFinite(latitude) && Number.isFinite(longitude)
@@ -51,6 +54,44 @@ function gpsPosition(latitude, longitude) {
 function Status({ label, value }) {
   return <div className="statusRow"><span>{label}</span><strong>{value}</strong></div>;
 }
+const histories = [
+  { title: 'Distance history', columns: [
+    ['Distance', (row) => row.distanceCm == null ? '—' : `${row.distanceCm.toFixed(1)} cm`],
+    ['Sample interval', (row) => milliseconds(row.rangeIntervalMs)],
+    ['Obstacle state', (row) => labels[row.alert]],
+  ] },
+  { title: 'GPS history', columns: [
+    ['Fix status', (row) => pretty(row.gpsState)],
+    ['Coordinates', (row) => gpsPosition(row.gpsLatitude, row.gpsLongitude)],
+    ['Message interval', (row) => milliseconds(row.gpsIntervalMs)],
+    ['First fix', (row) => seconds(row.gpsFirstFixMs)],
+  ] },
+  { title: 'Camera history', columns: [
+    ['Capture', (row) => milliseconds(row.cameraCaptureMs)],
+    ['Vision state', (row) => pretty(row.visionState)],
+    ['Inference', (row) => milliseconds(row.inferenceMs)],
+    ['Detections', (row) => row.detections.map((object) =>
+      `${object.label} (${Math.round(object.confidence * 100)}%)`).join(', ') || '—'],
+  ] },
+  { title: 'Speaker history', columns: [
+    ['Obstacle state', (row) => labels[row.alert]],
+    ['Speaker', (row) => pretty(row.audioState)],
+  ] },
+];
+
+function History({ title, columns, rows, simulated }) {
+  return <details className="panel activity">
+    <summary>{title} <span className="tag">{rows.length} readings</span></summary>
+    {rows.length ? <div className="scroll"><table>
+      <thead><tr><th scope="col">Update</th>{columns.map(([label]) => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+      <tbody>{rows.map((row, index) => <tr key={`${row.time}-${index}`}>
+        <td>{simulated ? row.time : time(row.time)}</td>
+        {columns.map(([label, render]) => <td key={label}>{render(row)}</td>)}
+      </tr>)}</tbody>
+    </table></div> : <p className="emptyTable">No readings received yet.</p>}
+  </details>;
+}
+
 function createDemo(index) {
   const item = demo[index % demo.length];
   return {
@@ -69,6 +110,7 @@ export default function Dashboard() {
   const [inputKey, setInputKey] = useState('');
   const [viewerKey, setViewerKey] = useState('');
   const [live, setLive] = useState(null);
+  const [preview, setPreview] = useState(null);
   const [error, setError] = useState('');
   const [events, setEvents] = useState([]);
   const [lastSeen, setLastSeen] = useState(null);
@@ -116,12 +158,37 @@ export default function Dashboard() {
           setLive(null);
         }
       } finally {
-        if (active) timer = setTimeout(poll, 6000);
+        if (active) timer = setTimeout(poll, 3000);
       }
     }
     poll();
     return () => {
       active = false;
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [mode, viewerKey]);
+
+  useEffect(() => {
+    if (mode !== 'live' || !viewerKey) return;
+    const controller = new AbortController();
+    let timer;
+    async function pollCamera() {
+      try {
+        const response = await fetch('/api/telemetry?view=camera', {
+          cache: 'no-store', headers: { Authorization: `Bearer ${viewerKey}` },
+          signal: controller.signal,
+        });
+        const frame = response.ok ? await response.json() : null;
+        if (!controller.signal.aborted) setPreview(frame?.jpeg ? frame : null);
+      } catch {
+        if (!controller.signal.aborted) setPreview(null);
+      } finally {
+        if (!controller.signal.aborted) timer = setTimeout(pollCamera, 1000);
+      }
+    }
+    pollCamera();
+    return () => {
       controller.abort();
       clearTimeout(timer);
     };
@@ -147,7 +214,7 @@ export default function Dashboard() {
     <section className="heading">
       <div><h1>Mobility dashboard</h1><p>Vision, obstacle sensing and navigation from the smart cane.</p></div>
       <div className="mode" aria-label="Telemetry source">
-        <button onClick={() => setMode('demo')} aria-pressed={mode === 'demo'}>Demo</button>
+        <button onClick={() => { setPreview(null); setMode('demo'); }} aria-pressed={mode === 'demo'}>Demo</button>
         <button onClick={() => setMode('live')} aria-pressed={mode === 'live'}>Live device</button>
       </div>
     </section>
@@ -162,6 +229,7 @@ export default function Dashboard() {
         // Keep the key in component state if session storage is unavailable.
       }
       setLive(null);
+      setPreview(null);
       setLastSeen(null);
       setEvents([]);
       setError('');
@@ -177,49 +245,62 @@ export default function Dashboard() {
         } catch {
           // Ignore unavailable browser storage.
         }
-        setViewerKey(''); setInputKey(''); setLive(null); setLastSeen(null); setEvents([]); setError('');
+        setViewerKey(''); setInputKey(''); setLive(null); setPreview(null); setLastSeen(null); setEvents([]); setError('');
       }}>Disconnect</button>}
       {error && <span role="alert" className="formError">{error}</span>}
     </form>}
 
     <section className="metrics" aria-label="Current readings">
-      <article className={`metric ${alert}`}><div><Icon name="range"/> Obstacle distance</div><strong>{current?.distanceCm == null ? '—' : <>{Math.round(current.distanceCm)} <small>cm</small></>}</strong><span>{labels[alert]}</span></article>
-      <article className="metric"><div><Icon name="camera"/> Vision inference</div><strong>{current?.inferenceMs == null ? '—' : <>{Math.round(current.inferenceMs)} <small>ms</small></>}</strong><span>{current?.visionState === 'ready' ? 'Latest camera frame' : 'Awaiting camera frame'}</span></article>
-      <article className="metric"><div><Icon name="gps"/> Remaining route</div><strong>{distance(current?.remainingM)}</strong><span>{current?.etaSec == null ? 'ETA unavailable' : `ETA ${Math.ceil(current.etaSec / 60)} min`}</span></article>
-      <article className="metric"><div><Icon name="sound"/> Audio system</div><strong>{pretty(current?.audioState)}</strong><span>Configured headset output state</span></article>
+      <article className={`metric ${alert}`}>
+        <div><Icon name="range"/> Obstacle distance</div>
+        <strong>{current?.distanceCm == null ? '—' : <>{current.distanceCm.toFixed(1)} <small>cm</small></>}</strong>
+        <span>{labels[alert]}</span>
+        <span>Sample interval {milliseconds(current?.rangeIntervalMs)}</span>
+      </article>
+      <article className="metric gpsMetric">
+        <div><Icon name="gps"/> GPS</div>
+        <strong>{current ? gpsPosition(current.gpsLatitude, current.gpsLongitude) : '—'}</strong>
+        <span>{pretty(current?.gpsState)} · NMEA interval {milliseconds(current?.gpsIntervalMs)}</span>
+        <span>First fix after service start {seconds(current?.gpsFirstFixMs)}</span>
+      </article>
+      <article className="metric">
+        <div><Icon name="camera"/> Camera vision</div>
+        <strong>{detections.length ? `${detections.length} detected` : pretty(current?.visionState)}</strong>
+        <span>Frame capture {milliseconds(current?.cameraCaptureMs)}</span>
+        <span>Inference {milliseconds(current?.inferenceMs)}</span>
+      </article>
+      <article className="metric">
+        <div><Icon name="sound"/> Speaker output</div>
+        <strong>{pretty(current?.audioState)}</strong>
+        <span>{labels[alert]}</span>
+      </article>
     </section>
 
-    <div className="panels">
-      <section className="panel vision">
-        <div className="panelHeading"><div><h2>Vision processing</h2><p>{mode === 'demo' ? 'Simulated camera coordinates' : 'Normalized camera coordinates'}</p></div>
-          {mode === 'demo' ? <button className="secondary" onClick={() => setPaused(!paused)}>{paused ? 'Resume demo' : 'Pause demo'}</button> :
-            <span className="tag">{pretty(current?.visionState)}</span>}</div>
-        <div className="frame" aria-label="Detection viewport">
-          {detections.map((object, index) => {
-            const [left, top, right, bottom] = object.box;
-            return <div key={index} className={`box box${index % 3}`} style={{ left: left * 100 + '%', top: top * 100 + '%', width: (right - left) * 100 + '%', height: (bottom - top) * 100 + '%' }}><span>{object.label} {Math.round(object.confidence * 100)}%</span></div>;
+    <section className="panel vision">
+      <div className="panelHeading">
+        <div><h2>{mode === 'demo' ? 'Vision demo' : 'Live camera'}</h2>
+          <p>{mode === 'demo' ? 'Simulated detections' : preview ? `Frame received at ${time(preview.receivedAt)}` : 'Waiting for a USB camera frame'}</p>
+        </div>
+        {mode === 'demo' && <button className="secondary" onClick={() => setPaused(!paused)}>{paused ? 'Resume demo' : 'Pause demo'}</button>}
+      </div>
+      {mode === 'live' && viewerKey && preview
+        ? <img className="liveCamera" src={`data:image/jpeg;base64,${preview.jpeg}`} alt="Live view from the smart cane camera"/>
+        : <div className="frame">
+          {mode === 'demo' && detections.map(({ box, label, confidence }, index) => {
+            const [left, top, right, bottom] = box;
+            return <div key={label} className={`box box${index % 3}`} style={{
+              left: left * 100 + '%', top: top * 100 + '%',
+              width: (right - left) * 100 + '%', height: (bottom - top) * 100 + '%',
+            }}><span>{label} {Math.round(confidence * 100)}%</span></div>;
           })}
-          {!detections.length && <span className="emptyFrame">{current?.visionState === 'ready' ? 'No detections in this frame' : 'Awaiting camera detections'}</span>}
-        </div>
-        <div className="frameFoot"><span>{detections.length} {detections.length === 1 ? 'object' : 'objects'}</span><span>{mode === 'demo' ? `Frame ${frame + 1}` : lastSeen ? `Last update ${time(lastSeen)}` : 'No updates yet'}</span></div>
-      </section>
-
-      <section className="panel">
-        <div className="panelHeading"><div><h2>Device pipeline</h2><p>Input, processing and feedback</p></div></div>
-        <div className="pipeline">
-          <div className="pipelineStep"><div className="stepIcon"><Icon name="range"/></div><div><h3>Sensor input</h3><Status label="Distance sensor" value={pretty(current?.rangeState)}/><Status label="GPS fix" value={pretty(current?.gpsState)}/><Status label="GPS coordinates" value={gpsPosition(current?.gpsLatitude, current?.gpsLongitude)}/></div></div>
-          <div className="pipelineStep"><div className="stepIcon"><Icon name="camera"/></div><div><h3>On-device processing</h3><Status label="Object detector" value={pretty(current?.visionState)}/><Status label="Route status" value={pretty(current?.routeState)}/></div></div>
-          <div className="pipelineStep"><div className="stepIcon"><Icon name="sound"/></div><div><h3>User feedback</h3><Status label="Voice output" value={pretty(current?.audioState)}/></div></div>
-        </div>
-      </section>
-    </div>
-
-    <section className="panel activity">
-      <div className="panelHeading"><div><h2>Recent snapshots</h2><p>{mode === 'demo' ? 'Demo playback' : 'Latest readings saved to MongoDB'}</p></div><span className="tag">Last {activity.length}</span></div>
-      {activity.length ? <div className="scroll"><table><thead><tr><th scope="col">Update</th><th scope="col">Distance</th><th scope="col">Range status</th><th scope="col">Detections</th></tr></thead><tbody>
-        {activity.map((item, index) => <tr key={`${item.time}-${index}`}><td>{mode === 'demo' ? item.time : time(item.time)}</td><td>{item.distanceCm == null ? '—' : `${Math.round(item.distanceCm)} cm`}</td><td><span className={`tableStatus ${item.alert}`}>{labels[item.alert]}</span></td><td>{item.detections.map((object) => object.label).join(', ') || '—'}</td></tr>)}
-      </tbody></table></div> : <p className="emptyTable">No live snapshots received.</p>}
+          {(mode === 'live' || !detections.length) &&
+            <span className="emptyFrame">{mode === 'demo' ? 'No simulated detections' : 'No recent camera frame'}</span>}
+        </div>}
+      <div className="frameFoot"><span>{detections.map((object) => `${object.label} ${Math.round(object.confidence * 100)}%`).join(' · ') || 'No detections reported'}</span>
+        <span>{lastSeen && mode === 'live' ? `Sensors updated ${time(lastSeen)}` : ''}</span></div>
     </section>
+
+    {histories.map((history) => <History key={history.title} {...history} rows={activity} simulated={mode === 'demo'}/>)}
     <footer><span>Smart cane prototype</span><span>{current ? `Thresholds / caution ≤ ${current.warnCm} cm / stop ≤ ${current.stopCm} cm` : 'Thresholds reported by the device'}</span></footer>
   </main>;
 }

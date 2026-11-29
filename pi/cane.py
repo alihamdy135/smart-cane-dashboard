@@ -1,5 +1,6 @@
 """Run one smart cane. Local ranging and audio feedback run independently of cloud and vision."""
 import argparse
+import base64
 import io
 import json
 import logging
@@ -24,6 +25,7 @@ class State:
         self.lock = threading.Lock()
         self.range_updated = time.monotonic()
         self.vision_updated = time.monotonic()
+        self.camera_frame = None
         self.fix = None
         self.fix_updated = None
         self.route_updated = None
@@ -50,8 +52,9 @@ class State:
             if "routeState" in values:
                 self.route_updated = time.monotonic()
 
-    def set_fix(self, fix, status):
+    def set_fix(self, fix, status, **measurements):
         with self.lock:
+            self.data.update(measurements)
             self.fix = fix
             self.fix_updated = time.monotonic()
             self.data["gpsState"] = status
@@ -67,11 +70,13 @@ class State:
             values = self.data.copy()
             now = time.monotonic()
             if values["source"] == "hardware" and now - self.range_updated > 0.45:
-                values.update(rangeState="unavailable", distanceCm=None, alert="unknown")
+                values.update(rangeState="unavailable", distanceCm=None, alert="unknown", rangeIntervalMs=None)
             if values["visionState"] in ("starting", "ready") and now - self.vision_updated > 8:
                 values.update(visionState="unavailable", inferenceMs=None, detections=[])
-            if values["gpsState"] == "fixed" and now - self.fix_updated >= 6:
-                values.update(gpsState="searching", gpsLatitude=None, gpsLongitude=None)
+            if self.fix_updated is not None and now - self.fix_updated >= 6:
+                values.update(gpsState="unavailable", gpsLatitude=None, gpsLongitude=None, gpsIntervalMs=None)
+            if not self.camera_frame or now - self.camera_frame[0] >= 5:
+                values["cameraCaptureMs"] = None
             if values["routeState"] == "ready" and (
                 values["gpsState"] != "fixed" or now - self.route_updated > 60
             ):
@@ -79,12 +84,20 @@ class State:
             return values
 
 
+def milliseconds(seconds):
+    return round(seconds * 1000, 1)
+
+
 def announce(text, config):
     if config.speak:
         try:
             SPEECH.put_nowait(text)
         except queue.Full:
-            pass
+            try:
+                SPEECH.get_nowait()
+            except queue.Empty:
+                pass
+            SPEECH.put_nowait(text)
 
 
 def audio_loop(state, config):
@@ -171,15 +184,24 @@ def vision_loop(state, config):
             frame = cv2.imread(str(config.image))
             if frame is None:
                 raise ValueError("Cannot open the selected test image")
-        else:
+        elif not config.camera_device:
             from picamera2 import Picamera2
             camera = Picamera2()
             camera.configure(camera.create_video_configuration(
                 main={"size": (640, 480), "format": "RGB888"}, buffer_count=2))
             camera.start()
+        last_frame = None
         try:
             while not STOPPING.is_set():
-                frame = camera.capture_array("main") if camera else frame
+                if config.camera_device:
+                    with state.lock:
+                        sample = state.camera_frame
+                    if not sample or sample[0] == last_frame or time.monotonic() - sample[0] >= 5:
+                        STOPPING.wait(0.2)
+                        continue
+                    last_frame, frame = sample
+                elif camera:
+                    frame = camera.capture_array("main")
                 detections, latency = detector.predict(frame)
                 state.update(visionState="ready", detections=detections, inferenceMs=latency)
                 if STOPPING.wait(config.vision_interval):
@@ -192,27 +214,88 @@ def vision_loop(state, config):
         LOG.exception("Vision unavailable")
 
 
-def gps_loop(state, device):
-    try:
-        import pynmea2
-        import serial
+def usb_camera_loop(state, device):
+    import cv2
 
-        with serial.Serial(device, 9600, timeout=1) as port:
-            while not STOPPING.is_set():
-                line = port.readline().decode("ascii", errors="ignore").strip()
-                if line[3:6] != "RMC":
-                    continue
+    while not STOPPING.is_set():
+        camera = cv2.VideoCapture(device, cv2.CAP_V4L2)
+        try:
+            camera.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            camera.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+            camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+            camera.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+            while camera.isOpened() and not STOPPING.is_set():
+                started = time.monotonic()
+                ok, frame = camera.read()
+                if not ok:
+                    break
+                captured = time.monotonic()
+                with state.lock:
+                    state.camera_frame = (captured, frame)
+                    state.data["cameraCaptureMs"] = milliseconds(captured - started)
+                STOPPING.wait(0.15)
+        except cv2.error:
+            LOG.exception("USB camera capture failed")
+        finally:
+            camera.release()
+            with state.lock:
+                state.camera_frame = None
+        if not STOPPING.wait(3):
+            LOG.warning("Reopening USB camera %s", device)
+
+
+def camera_upload_loop(state, config):
+    import cv2
+
+    last_frame = None
+    while not STOPPING.is_set():
+        with state.lock:
+            sample = state.camera_frame
+        if sample and sample[0] != last_frame and time.monotonic() - sample[0] < 5:
+            last_frame, frame = sample
+            height, width = frame.shape[:2]
+            preview = cv2.resize(frame, (320, max(1, round(height * 320 / width))))
+            ok, jpeg = cv2.imencode(".jpg", preview, [cv2.IMWRITE_JPEG_QUALITY, 55])
+            if ok and jpeg.nbytes < 70000:
                 try:
-                    message = pynmea2.parse(line, check=True)
+                    upload(config, {"jpeg": base64.b64encode(jpeg).decode("ascii")}, "?view=camera")
+                except OSError as exc:
+                    LOG.warning("Camera upload unavailable (%s)", exc)
+        STOPPING.wait(1)
+
+
+def gps_loop(state, device):
+    import pynmea2
+    import serial
+
+    started = time.monotonic()
+    first_fix = None
+    while not STOPPING.is_set():
+        previous = None
+        try:
+            with serial.Serial(device, 9600, timeout=1, exclusive=True) as port:
+                while not STOPPING.is_set():
+                    line = port.readline().decode("ascii", errors="ignore").strip()
+                    if line[3:6] != "RMC":
+                        continue
+                    try:
+                        message = pynmea2.parse(line, check=True)
+                    except pynmea2.ParseError:
+                        continue
+                    now = time.monotonic()
+                    interval = milliseconds(now - previous) if previous is not None and now - previous < 60 else None
+                    previous = now
+                    fix = None
                     if message.status == "A" and message.lat and message.lon:
-                        state.set_fix((message.latitude, message.longitude), "fixed")
-                    else:
-                        state.set_fix(None, "searching")
-                except pynmea2.ParseError:
-                    continue
-    except Exception:
-        state.set_fix(None, "unavailable")
-        LOG.exception("GPS unavailable")
+                        fix = (message.latitude, message.longitude)
+                        if first_fix is None:
+                            first_fix = milliseconds(now - started)
+                    state.set_fix(fix, "fixed" if fix else "searching",
+                                  gpsIntervalMs=interval, gpsFirstFixMs=first_fix)
+        except OSError:
+            state.set_fix(None, "unavailable", gpsIntervalMs=None)
+            LOG.exception("GPS unavailable")
+            STOPPING.wait(3)
 
 
 def route_loop(state, base_url, destination):
@@ -240,22 +323,22 @@ def route_loop(state, base_url, destination):
         STOPPING.wait(25)
 
 
+def upload(config, data, suffix=""):
+    headers = {"Content-Type": "application/json", "Authorization": "Bearer " + config.key}
+    protection_bypass = os.environ.get("CANE_VERCEL_BYPASS")
+    if protection_bypass:
+        headers["x-vercel-protection-bypass"] = protection_bypass
+    request = urllib.request.Request(
+        config.url.rstrip("/") + "/api/telemetry" + suffix,
+        data=json.dumps(data, allow_nan=False).encode(), headers=headers)
+    with urllib.request.urlopen(request, timeout=6) as response:
+        return response.status
+
+
 def telemetry_loop(state, config):
     while not STOPPING.is_set():
-        payload = json.dumps(state.snapshot(), allow_nan=False).encode()
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": "Bearer " + config.key,
-        }
-        protection_bypass = os.environ.get("CANE_VERCEL_BYPASS")
-        if protection_bypass:
-            headers["x-vercel-protection-bypass"] = protection_bypass
-        request = urllib.request.Request(
-            config.url.rstrip("/") + "/api/telemetry", data=payload,
-            headers=headers)
         try:
-            with urllib.request.urlopen(request, timeout=6) as response:
-                LOG.info("Dashboard upload HTTP %s", response.status)
+            LOG.info("Dashboard upload HTTP %s", upload(config, state.snapshot()))
         except OSError as exc:
             LOG.warning("Dashboard upload unavailable (%s)", exc)
         STOPPING.wait(config.telemetry_interval)
@@ -272,6 +355,9 @@ def ranges(config, state):
     last_valid = 0
     distance = None
     previous = None
+    pending = None
+    pending_since = 0
+    interval = None
     try:
         while not STOPPING.wait(0.025):
             now = time.monotonic()
@@ -283,6 +369,7 @@ def ranges(config, state):
                         sensor.clear_interrupt()
                     distance = float(reading) if reading is not None and 0 <= reading <= 400 else None
                     if distance is not None:
+                        interval = milliseconds(now - last_valid) if last_valid and now - last_valid <= 0.30 else None
                         last_valid = now
                 if now - last_valid > 0.30:
                     distance = None
@@ -290,13 +377,19 @@ def ranges(config, state):
                 distance = None
                 last_valid = 0
             alert = range_alert(distance, config)
-            if alert != previous:
-                message = {"unknown": "Range sensor unavailable.", "stop": "Close obstacle."}.get(alert)
-                if message:
-                    announce(message, config)
+            if alert != pending:
+                pending, pending_since = alert, now
+            if alert != previous and (alert == "stop" or now - pending_since >= 0.20):
+                announce({
+                    "unknown": "Range sensor unavailable.",
+                    "stop": "Stop. Close obstacle.",
+                    "caution": "Caution. Obstacle ahead.",
+                    "clear": "Range clear.",
+                }[alert], config)
                 previous = alert
             state.update(rangeState="ready" if distance is not None else "unavailable",
-                         distanceCm=distance, alert=alert)
+                         distanceCm=distance, alert=alert,
+                         rangeIntervalMs=interval if distance is not None else None)
     finally:
         sensor.stop_ranging()
 
@@ -330,10 +423,13 @@ def parse_args():
     parser.add_argument("--bench", action="store_true", help="Exercise telemetry without touching hardware")
     parser.add_argument("--bundle", type=Path, help="Directory containing model.json and cane.onnx")
     parser.add_argument("--image", type=Path, help="Optional bench test image")
+    parser.add_argument("--camera-device", help="USB camera path, for example /dev/video0")
     parser.add_argument("--gps", help="GPS serial device, for example /dev/serial0")
     parser.add_argument("--warn-cm", type=int, default=150)
     parser.add_argument("--stop-cm", type=int, default=80)
-    parser.add_argument("--button-gpio", type=int, default=23)
+    button = parser.add_mutually_exclusive_group()
+    button.add_argument("--button-gpio", type=int, default=23)
+    button.add_argument("--no-button", dest="button_gpio", action="store_const", const=None)
     parser.add_argument("--speak", action="store_true", help="Enable offline text-to-speech")
     parser.add_argument("--playback-device", default="default")
     parser.add_argument("--capture-device", default="default")
@@ -349,10 +445,10 @@ def parse_args():
         parser.error("Expected 1 <= stop cm < warn cm <= 400")
     if config.image and not (config.bench and config.bundle):
         parser.error("--image requires --bench and --bundle")
-    if config.bench and (config.gps or config.route or config.speak or (config.bundle and not config.image)):
+    if config.bench and (config.camera_device or config.gps or config.route or config.speak or (config.bundle and not config.image)):
         parser.error("--bench does not open the camera, microphone, GPS or other hardware")
-    if config.vosk_model and not config.speak:
-        parser.error("--vosk-model requires --speak")
+    if config.vosk_model and (not config.speak or config.button_gpio is None):
+        parser.error("--vosk-model requires --speak and a button")
     if config.route and (not config.route.startswith("https://") or not config.gps or not config.destination):
         parser.error("Routing requires an HTTPS URL, --gps and --destination LAT LON")
     if config.destination and (not config.route or not (
@@ -380,6 +476,10 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     state = State(config)
     button = None
+    if config.camera_device:
+        start(usb_camera_loop, state, config.camera_device)
+        if config.url:
+            start(camera_upload_loop, state, config)
     if config.bundle:
         start(vision_loop, state, config)
     if config.gps:
@@ -387,9 +487,10 @@ def main():
     if config.route:
         start(route_loop, state, config.route, config.destination)
     if config.speak:
+        start(audio_loop, state, config)
+    if config.speak and config.button_gpio is not None:
         from gpiozero import Button
         button = Button(config.button_gpio, pull_up=True, bounce_time=0.1)
-        start(audio_loop, state, config)
         if config.vosk_model:
             start(voice_loop, state, config, button)
         else:

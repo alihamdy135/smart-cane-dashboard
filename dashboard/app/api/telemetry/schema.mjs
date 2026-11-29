@@ -34,7 +34,8 @@ export function sanitize(value) {
   const gpsState = choice(value.gpsState, ['fixed', 'searching', 'unavailable', 'disabled']);
   const gpsLatitude = optional(value.gpsLatitude, -90, 90);
   const gpsLongitude = optional(value.gpsLongitude, -180, 180);
-  must((gpsState === 'fixed') === (gpsLatitude !== null && gpsLongitude !== null));
+  must((gpsLatitude === null) === (gpsLongitude === null));
+  must(gpsState === 'fixed' || gpsLatitude === null);
   const remainingM = optional(value.remainingM, 0, 10000000);
   const etaSec = optional(value.etaSec, 0, 604800);
   must(routeState === 'ready' ? gpsState === 'fixed' && remainingM !== null && etaSec !== null :
@@ -43,7 +44,12 @@ export function sanitize(value) {
     schema: 1,
     source: choice(value.source, ['bench', 'hardware']),
     rangeState, visionState, distanceCm, alert, warnCm, stopCm, routeState, gpsState,
-    gpsLatitude, gpsLongitude, remainingM, etaSec,
+    gpsLatitude, gpsLongitude,
+    rangeIntervalMs: optional(value.rangeIntervalMs, 0, 10000),
+    gpsIntervalMs: optional(value.gpsIntervalMs, 0, 60000),
+    gpsFirstFixMs: optional(value.gpsFirstFixMs, 0, 1e12),
+    cameraCaptureMs: optional(value.cameraCaptureMs, 0, 60000),
+    remainingM, etaSec,
     audioState: choice(value.audioState, ['enabled', 'disabled', 'error']),
     inferenceMs: optional(value.inferenceMs, 0, 60000),
     detections: value.detections.map((item) => {
