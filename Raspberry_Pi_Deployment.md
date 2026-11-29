@@ -6,10 +6,10 @@ Project source is `Cap.pdf`. Configure the dashboard using [the Next.js and Mong
 
 | Input | Processing | Output |
 | --- | --- | --- |
-| CSI camera, 640 × 480 frame | Letterbox to the size declared in the exported bundle, run YOLOv8n ONNX with OpenCV CPU, filter by confidence and apply class-aware NMS | Up to eight object labels, scores, normalized boxes and inference time |
-| VL53L1X ToF over I²C | Read valid centimeters and compare with configurable demo thresholds | Pulsed vibration at or below 150 cm, steady vibration at or below 80 cm, optional voice alert |
+| USB UVC camera, 640 × 480 frame | The selected camera appears as a V4L2 device (for example, /dev/video0); USB capture support is pending in the current CSI-based runtime | Up to eight object labels, scores, normalized boxes and inference time when V4L2 support is added |
+| VL53L1X ToF over I²C | Read valid centimeters and compare with configurable demo thresholds | Clear/caution/stop/unknown range state and optional spoken warning through the headset; tactile actuator/driver excluded |
 | NEO-6M over UART | Validate NMEA RMC checksum and fix. Optionally query a walking-route endpoint for a configured destination | GPS fix state, distance remaining and estimated time to arrival |
-| INMP441 and push-to-talk button | Capture three seconds of microphone audio and recognize a small English command vocabulary with Vosk | Speaker reads distance, recognized objects or navigation status |
+| USB headset microphone and push-to-talk button | Capture audio through the USB audio interface and recognize a small English command vocabulary with Vosk | Headset reads distance, recognized objects or navigation status |
 | Device snapshot | Send JSON over outbound HTTPS to a Vercel API that stores authorized snapshots in MongoDB | Dashboard refreshes every six seconds and flags device updates older than 55 seconds |
 
 ```mermaid
@@ -18,7 +18,7 @@ flowchart TD
   D["ToF distance"] --> P["Distance and threshold check"]
   G["GPS fix"] --> R["Walking route and ETA"]
   M["Microphone and button"] --> A["Local voice command"]
-  P --> F["Vibration motor"]
+  P --> A["Range alert and optional speech"]
   P --> A
   V --> A
   R --> A
@@ -39,32 +39,31 @@ Use Raspberry Pi Imager to install **Raspberry Pi OS Lite (32-bit)** on the 32 G
 
 | Component | Pi connection |
 | --- | --- |
-| Camera | CSI socket and matching ribbon cable. Power down before reseating. |
+| USB UVC camera | USB-A port. USB camera capture support must be integrated into the runtime, which currently opens a CSI camera through Picamera2. |
 | VL53L1X breakout | SDA GPIO2, pin 3. SCL GPIO3, pin 5. Verify the breakout supply and use 3.3 V I²C logic. GND to GND. |
 | NEO-6M breakout | GPS TX to Pi RX GPIO15, pin 10. Common GND. Follow the breakout supply specification and keep Pi GPIO at 3.3 V logic. GPS RX can stay disconnected for reading. |
-| Vibration motor | GPIO17, pin 11, controls a transistor or logic-level MOSFET with a pull-down. Power the motor from a supply suited to the motor, share ground, and fit a flyback diode with its cathode toward motor supply positive. |
+
 | Push-to-talk button | GPIO23, pin 16, to a normally open switch and ground. The software enables a pull-up. |
-| INMP441 and MAX98357A | Shared BCLK GPIO18, pin 12, and word select GPIO19, pin 35. Mic data to GPIO20, pin 38. Amplifier data from GPIO21, pin 40. The microphone uses 3.3 V, and the amplifier uses the supply specified for its breakout. Wire the speaker across the amplifier's two speaker output terminals. |
+| USB headset | USB headset to a USB-A port. For a 3.5 mm headset, use a USB audio adapter that supports microphone input and playback. |
 
 Camera, GPS and I²C smoke checks:
 
 ```bash
 sudo apt update
-sudo apt install -y rpicam-apps-lite i2c-tools python3-opencv python3-picamera2 \
+sudo apt install -y i2c-tools v4l-utils python3-opencv python3-picamera2 \
   python3-venv python3-gpiozero python3-lgpio python3-serial espeak-ng alsa-utils
-rpicam-hello --list-cameras
-rpicam-still -n -t 1500 -o /tmp/cane-camera.jpg
+v4l2-ctl --list-devices
 i2cdetect -y 1
 ls -l /dev/serial0
 ```
 
-Expect a response at I²C address `0x29` for one VL53L1X on default wiring. If GPS is attached, check that NMEA sentences are present outdoors before expecting a fix. Keep the motor disconnected during first sensor bring-up.
+Expect a response at I²C address `0x29` for one VL53L1X on default wiring. If GPS is attached, check that NMEA sentences are present outdoors before expecting a fix. Tactile output hardware is not part of this build.
 
-Microphone and amplifier on the same I²S bus require an ALSA configuration that exposes both capture and playback with compatible formats and clocks. Verify that configuration for your board image with `arecord -l` and `aplay -l`. Recheck the INMP441 left/right-select strap and try a known good capture before configuring Vosk. The GPIO wiring alone does not configure the audio devices.
+The selected headset uses USB audio. Confirm the device is detected with `arecord -l` and `aplay -l`; for a 3.5 mm headset, verify the USB adapter supports both microphone capture and playback. The USB camera and headset are peripherals, so no ADC or I²S amplifier wiring is required.
 
-- Verify the chosen capture device with `arecord -D plughw:<card>,0 -f S16_LE -r 16000 -c 1 -d 3 /tmp/cane-mic.wav`.
-- Verify playback with `espeak-ng --stdout "Smart cane audio check" | aplay -D plughw:<card>,0`.
-- Use ALSA device names reported by your own board. A USB audio device can exercise the software path while verifying the I²S configuration.
+- Verify headset microphone capture with `arecord -D plughw:<card>,0 -f S16_LE -r 16000 -c 1 -d 3 /tmp/cane-mic.wav`.
+- Verify headset playback with `espeak-ng --stdout "Smart cane audio check" | aplay -D plughw:<card>,0`.
+- Select the ALSA device names shown by your own Pi with `--capture-device` and `--playback-device`.
 
 ## 2. Run the detector and bench telemetry
 
@@ -95,7 +94,7 @@ Open the dashboard, select **Live device**, and use the production `CANE_VIEWER_
 
 ## 3. Run with hardware
 
-Power down before connecting the motor driver. Test with the cane fixed in position and known distances measured by a tape. Start with local range output, add the camera, and then add GPS and audio.
+Power down before wiring or changing any hardware. Test with the cane fixed in position and known distances measured by a tape. Start with local range reporting, then add the camera, GPS and headset audio. The USB camera runtime integration remains pending.
 
 ```bash
 .venv/bin/python cane.py
@@ -114,9 +113,36 @@ With `--speak` the button announces navigation status. For push-to-talk, install
 
 Press the button and say **distance**, **objects** or **navigation**. To enable route estimates add `--route https://YOUR-WALKING-OSRM-HOST --destination LAT LON`, using an OSRM service configured with a foot routing profile. The destination is set when launching the program. Verify the endpoint with a known walk before using its ETA data. A driving-profile endpoint can return plausible but wrong walking estimates.
 
-The default thresholds are for the prototype bench. Measure response and false alerts in shade, sunlight, with angled surfaces, and above/below the sensor beam. Check invalid range, camera unplugged, GPS no-fix and network loss states. With Wi-Fi disconnected the distance sensor and motor should still respond. Choose thresholds with `--warn-cm` and `--stop-cm` after supervised testing. In bright light, out-of-range or rejected readings can produce **Range unknown**.
+## 4. Automatically send sensor readings to the website
 
-## 4. Start at boot
+The production dashboard is `https://smart-cane-dashboard-delta.vercel.app`. Its telemetry API stores authenticated snapshots in MongoDB. The Pi service below sends the VL53L1X distance and GPS fix state every 10 seconds and retries after network interruptions. It does not upload camera frames or precise GPS coordinates. The USB camera is detected separately; USB camera inference is not enabled by this sensor-only service.
+
+On the Pi, clone the public repository and install the Python dependencies into the existing `vl53-env` environment:
+
+```bash
+git clone https://github.com/alihamdy135/smart-cane-dashboard.git ~/smart-cane-dashboard
+cd ~/smart-cane-dashboard
+~/vl53-env/bin/pip install adafruit-blinka adafruit-circuitpython-vl53l1x pyserial pynmea2
+```
+
+Keep the Vercel deployment protection enabled. In the Vercel project settings, create a **Protection Bypass for Automation** secret for the Pi. The installer asks for that secret and the production `CANE_DEVICE_KEY` without echoing either into the terminal. Then run:
+
+```bash
+sudo bash pi/install_sensor_telemetry.sh
+```
+
+The installer stores the credentials in `/etc/smart-cane.env` with owner-only access, grants the `capo` account the required I²C and serial device groups, and enables a systemd service at boot. Check startup and uploads with:
+
+```bash
+sudo systemctl status smart-cane-telemetry
+sudo journalctl -u smart-cane-telemetry -f
+```
+
+On the website, select **Live device** and enter the production `CANE_VIEWER_KEY`. The dashboard then polls for updates every six seconds. The Pi continues sending automatically whenever it reconnects to Wi-Fi.
+
+The default thresholds are for the prototype bench. Measure response and false alerts in shade, sunlight, with angled surfaces, and above/below the sensor beam. Check invalid range, camera unplugged, GPS no-fix and network loss states. With Wi-Fi disconnected the distance sensor and local audio warning path should still respond when audio is enabled. Choose thresholds with `--warn-cm` and `--stop-cm` after supervised testing. In bright light, out-of-range or rejected readings can produce **Range unknown**.
+
+## 5. Start the full runtime at boot
 
 Copy the project to `/opt/blind-cane`, place the notebook bundle at `/opt/blind-cane/model`, and create the Python venv at its final path. Use a non-root service account with the hardware groups present on your image (typically `gpio`, `i2c`, `video`, `dialout`, `audio`, and sometimes `render`). Update `User=` in `pi/cane.service` to match that account. Add your tested command flags to `ExecStart=`.
 
@@ -129,10 +155,10 @@ sudo systemctl enable --now cane
 journalctl -u cane -f
 ```
 
-Add the device key inside the environment file if cloud telemetry is wanted. For local-only operation leave the environment file absent, or remove both cloud variables. The controller has no systemd network dependency, so local feedback can start before a network connection is established.
+Add the device key inside the environment file if cloud telemetry is wanted. For local-only operation leave the environment file absent, or remove both cloud variables. The controller has no systemd network dependency, so local ranging and configured audio feedback can start before a network connection is established.
 
 ## Verification record
 
-Record Pi board revision, OS build, camera module, actual I²S setup, median/p95 camera processing time, sensor-to-motor latency, false alerts, GPS fix time and runtime on the power bank. Validate on labeled cane-height footage before using any benchmark result as a claims figure. Separate software bench checks from the hardware acceptance results.
+Record Pi board revision, OS build, USB camera and headset models, median/p95 camera processing time, range-to-audio latency, false alerts, GPS fix time and runtime on the power bank. Validate on labeled cane-height footage before using any benchmark result as a claims figure. Separate software bench checks from the hardware acceptance results.
 
 References: [Raspberry Pi camera software](https://www.raspberrypi.com/documentation/accessories/camera-software.html), [Debian ARMHF OpenCV](https://packages.debian.org/trixie/armhf/python3-opencv), [VL53L1X datasheet](https://www.st.com/resource/en/datasheet/vl53l1x.pdf), [Adafruit VL53L1X API](https://docs.circuitpython.org/projects/vl53l1x/en/latest/api.html), [Ultralytics ONNX export](https://docs.ultralytics.com/integrations/onnx), [MongoDB Atlas integration with Vercel](https://www.mongodb.com/docs/atlas/reference/partner-integrations/vercel/).
