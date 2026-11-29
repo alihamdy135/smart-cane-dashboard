@@ -60,6 +60,9 @@ function cameraStatus(visionState, detections) {
   if (visionState === 'starting') return 'Object detection starting';
   return 'Camera detection unavailable';
 }
+function speakerStatus(audioState) {
+  return audioState === 'enabled' ? 'Enabled' : 'Disabled';
+}
 function Status({ label, value }) {
   return <div className="statusRow"><span>{label}</span><strong>{value}</strong></div>;
 }
@@ -87,7 +90,7 @@ const histories = [
     ['Obstacle state', (row) => labels[row.alert]],
     ['Camera state', (row) => cameraStatus(row.visionState, row.detections)],
     ['Spoken message', (row) => row.audioMessage || '—'],
-    ['Speaker', (row) => pretty(row.audioState)],
+    ['Speaker', (row) => speakerStatus(row.audioState)],
   ] },
 ];
 
@@ -293,9 +296,7 @@ export default function Dashboard() {
       </article>
       <article className="metric">
         <div><Icon name="sound"/> Speaker output</div>
-        <strong>{pretty(current?.audioState)}</strong>
-        <span>{labels[alert]} · {detectionState}</span>
-        <span className="speakerMessage">{current?.audioMessage || 'Waiting for a spoken status update'}</span>
+        <strong>{speakerStatus(current?.audioState)}</strong>
       </article>
     </section>
 
