@@ -1,3 +1,4 @@
+/home/alihamdi/.bash_profile: line 13: /home/alihamdi/.cargo/env: No such file or directory
 'use client';
 
 import { useEffect, useState } from 'react';
@@ -79,6 +80,7 @@ const histories = [
     ['Capture', (row) => milliseconds(row.cameraCaptureMs)],
     ['Vision state', (row) => pretty(row.visionState)],
     ['Inference', (row) => milliseconds(row.inferenceMs)],
+    ['Analyzed frame age', (row) => seconds(row.inferenceAgeMs)],
     ['Detections', (row) => row.detections.map((object) =>
       `${object.label} (${Math.round(object.confidence * 100)}%)`).join(', ') || '—'],
   ] },
@@ -288,6 +290,7 @@ export default function Dashboard() {
         <span>{detectionState}</span>
         <span>Frame capture {milliseconds(current?.cameraCaptureMs)}</span>
         <span>Inference {milliseconds(preview?.inferenceMs ?? current?.inferenceMs)}</span>
+        <span>Analyzed frame age {seconds(preview?.inferenceAgeMs ?? current?.inferenceAgeMs)}</span>
       </article>
       <article className="metric">
         <div><Icon name="sound"/> Speaker output</div>
@@ -300,22 +303,34 @@ export default function Dashboard() {
     <section className="panel vision">
       <div className="panelHeading">
         <div><h2>{mode === 'demo' ? 'Vision demo' : 'Live camera'}</h2>
-          <p>{mode === 'demo' ? 'Simulated detections' : `${preview ? `Frame received at ${time(preview.receivedAt)}` : 'Waiting for a USB camera frame'} · ${detectionState}`}</p>
+          <p>{mode === 'demo' ? 'Simulated detections' : `${preview ? `Latest frame received at ${time(preview.receivedAt)}` : 'Waiting for a USB camera frame'} · ${detectionState}`}</p>
         </div>
         {mode === 'demo' && <button className="secondary" onClick={() => setPaused(!paused)}>{paused ? 'Resume demo' : 'Pause demo'}</button>}
       </div>
       {mode === 'live' && viewerKey && preview
-        ? <div className="liveCameraFrame">
-          <img className="liveCamera" src={`data:image/jpeg;base64,${preview.jpeg}`} alt="Live view from the smart cane camera"/>
-          <div className="liveDetectionBoxes" aria-hidden="true">
-            {detections.map(({ box, label, confidence }, index) => {
-              const [left, top, right, bottom] = box;
-              return <div key={`${label}-${index}`} className={`box box${index % 3}`} style={{
-                left: left * 100 + '%', top: top * 100 + '%',
-                width: (right - left) * 100 + '%', height: (bottom - top) * 100 + '%',
-              }}><span>{label} {Math.round(confidence * 100)}%</span></div>;
-            })}
+        ? <div className="cameraViews">
+          <div>
+            <h3 className="cameraViewTitle">Latest camera frame</h3>
+            <img className="liveCamera" src={`data:image/jpeg;base64,${preview.jpeg}`} alt="Latest live view from the smart cane camera"/>
           </div>
+          {preview.inferenceJpeg && <div className="analyzedView">
+            <div className="analysisHeading">
+              <h3 className="cameraViewTitle">Frame analyzed by the model</h3>
+              <span>Captured {seconds(preview.inferenceAgeMs)} ago · inference {milliseconds(preview.inferenceMs)}</span>
+            </div>
+            <div className="liveCameraFrame">
+              <img className="liveCamera" src={`data:image/jpeg;base64,${preview.inferenceJpeg}`} alt="Camera frame used for the latest object detection"/>
+              <div className="liveDetectionBoxes" aria-hidden="true">
+                {detections.map(({ box, label, confidence }, index) => {
+                  const [left, top, right, bottom] = box;
+                  return <div key={`${label}-${index}`} className={`box box${index % 3}`} style={{
+                    left: left * 100 + '%', top: top * 100 + '%',
+                    width: (right - left) * 100 + '%', height: (bottom - top) * 100 + '%',
+                  }}><span>{label} {Math.round(confidence * 100)}%</span></div>;
+                })}
+              </div>
+            </div>
+          </div>}
         </div>
         : <div className="frame">
           {mode === 'demo' && detections.map(({ box, label, confidence }, index) => {

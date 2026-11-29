@@ -1,3 +1,4 @@
+/home/alihamdi/.bash_profile: line 13: /home/alihamdi/.cargo/env: No such file or directory
 """Run one smart cane. Local ranging and audio feedback run independently of cloud and vision."""
 import argparse
 import base64
@@ -29,6 +30,8 @@ class State:
         self.lock = threading.Lock()
         self.range_updated = time.monotonic()
         self.vision_updated = time.monotonic()
+        self.vision_frame_at = None
+        self.inference_jpeg = None
         self.camera_frame = None
         self.fix = None
         self.fix_updated = None
@@ -70,23 +73,38 @@ class State:
         with self.lock:
             return self.fix if self.fix_updated and time.monotonic() - self.fix_updated < 6 else None
 
-    def snapshot(self):
+    def snapshot(self, include_inference_jpeg=False):
         with self.lock:
             values = self.data.copy()
             now = time.monotonic()
             if values["source"] == "hardware" and now - self.range_updated > 0.45:
                 values.update(rangeState="unavailable", distanceCm=None, alert="unknown", rangeIntervalMs=None)
-            if values["visionState"] in ("starting", "ready") and now - self.vision_updated > 8:
+            latency_seconds = (values["inferenceMs"] or 0) / 1000
+            vision_timeout = max(45.0, latency_seconds * 1.75 + 5)
+            if values["visionState"] in ("starting", "ready") and now - self.vision_updated > vision_timeout:
                 values.update(visionState="unavailable", inferenceMs=None, detections=[])
+            values["inferenceAgeMs"] = (
+                milliseconds(now - self.vision_frame_at)
+                if self.vision_frame_at is not None and values["visionState"] == "ready" else None
+            )
             if self.fix_updated is not None and now - self.fix_updated >= 6:
                 values.update(gpsState="unavailable", gpsLatitude=None, gpsLongitude=None, gpsIntervalMs=None)
             if not self.camera_frame or now - self.camera_frame[0] >= 5:
                 values["cameraCaptureMs"] = None
+            if include_inference_jpeg:
+                values["inferenceJpeg"] = self.inference_jpeg if values["visionState"] == "ready" else None
             if values["routeState"] == "ready" and (
                 values["gpsState"] != "fixed" or now - self.route_updated > 60
             ):
                 values.update(routeState="waiting", remainingM=None, etaSec=None)
             return values
+
+    def update_vision(self, detections, latency_ms, frame_captured_at, inference_jpeg):
+        with self.lock:
+            self.data.update(visionState="ready", detections=detections, inferenceMs=latency_ms)
+            self.vision_updated = time.monotonic()
+            self.vision_frame_at = frame_captured_at
+            self.inference_jpeg = inference_jpeg
 
 
 def milliseconds(seconds):
@@ -204,11 +222,24 @@ def vision_loop(state, config):
                     if not sample or sample[0] == last_frame or time.monotonic() - sample[0] >= 5:
                         STOPPING.wait(0.2)
                         continue
-                    last_frame, frame = sample
+                    frame_captured_at, frame = sample
+                    last_frame = frame_captured_at
                 elif camera:
                     frame = camera.capture_array("main")
+                    frame_captured_at = time.monotonic()
+                else:
+                    frame_captured_at = time.monotonic()
                 detections, latency = detector.predict(frame)
-                state.update(visionState="ready", detections=detections, inferenceMs=latency)
+                height, width = frame.shape[:2]
+                analyzed_frame = cv2.resize(frame, (320, max(1, round(height * 320 / width))))
+                encoded_ok, encoded_frame = cv2.imencode(
+                    ".jpg", analyzed_frame, [cv2.IMWRITE_JPEG_QUALITY, 55])
+                inference_jpeg = (
+                    base64.b64encode(encoded_frame).decode("ascii")
+                    if encoded_ok and encoded_frame.nbytes < 70000 else None
+                )
+                state.update_vision(detections, latency, frame_captured_at, inference_jpeg)
+                LOG.info("Vision inference complete: %.1f ms, %d detections", latency, len(detections))
                 announce_live_status(state, config)
                 if STOPPING.wait(config.vision_interval):
                     break
@@ -274,16 +305,19 @@ def camera_upload_loop(state, config):
             last_frame, frame = sample
             height, width = frame.shape[:2]
             preview = cv2.resize(frame, (320, max(1, round(height * 320 / width))))
-            current = state.snapshot()
+            current = state.snapshot(include_inference_jpeg=True)
             detections = current["detections"] if current["visionState"] == "ready" else []
+            inference_jpeg = current.pop("inferenceJpeg")
             ok, jpeg = cv2.imencode(".jpg", preview, [cv2.IMWRITE_JPEG_QUALITY, 55])
             if ok and jpeg.nbytes < 70000:
                 try:
                     status = upload(config, {
                         "jpeg": base64.b64encode(jpeg).decode("ascii"),
+                        "inferenceJpeg": inference_jpeg,
                         "visionState": current["visionState"],
                         "detections": detections,
                         "inferenceMs": current["inferenceMs"],
+                        "inferenceAgeMs": current["inferenceAgeMs"],
                     }, "?view=camera")
                     now = time.monotonic()
                     if last_logged is None or now - last_logged >= 60:
@@ -418,8 +452,12 @@ def announce_live_status(state, config):
 
         vision = current["visionState"]
         if vision == "ready":
-            parts.append("Camera detects " + ", ".join(objects) + "." if objects
+            frame_age = current["inferenceAgeMs"]
+            verb = "Camera detected " if frame_age is not None and frame_age > 5000 else "Camera detects "
+            parts.append(verb + ", ".join(objects) + "." if objects
                          else "Camera detects no recognized objects.")
+            if frame_age is not None and frame_age > 5000:
+                parts.append(f"That camera frame is about {round(frame_age / 1000)} seconds old.")
         elif vision == "unavailable":
             parts.append("Camera detection unavailable.")
         elif vision == "disabled":

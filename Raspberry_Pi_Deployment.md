@@ -1,3 +1,4 @@
+/home/alihamdi/.bash_profile: line 13: /home/alihamdi/.cargo/env: No such file or directory
 # Smart Cane | Raspberry Pi 2 Model B deployment
 
 Project source is `Cap.pdf`. Configure the dashboard using [the Next.js and MongoDB setup](dashboard/README.md).
@@ -6,11 +7,11 @@ Project source is `Cap.pdf`. Configure the dashboard using [the Next.js and Mong
 
 | Input | Processing | Output |
 | --- | --- | --- |
-| USB UVC camera, 640 × 480 frame | The selected camera appears as a V4L2 device (for example, /dev/video0); USB capture support is pending in the current CSI-based runtime | Up to eight object labels, scores, normalized boxes and inference time when V4L2 support is added |
+| USB UVC camera, 640 × 480 frame | Capture from the selected V4L2 device (tested as `/dev/video0`) and run the ONNX detector on the Pi | Latest camera frame plus a separately displayed, frame-aligned analyzed image with labels, confidence, boxes, inference time and result age |
 | VL53L1X ToF over I²C | Read valid centimeters and compare with configurable demo thresholds | Clear/caution/stop/unknown range state and optional spoken warning through the headset; tactile actuator/driver excluded |
 | NEO-6M over UART | Validate NMEA RMC checksum and fix. Optionally query a walking-route endpoint for a configured destination | GPS fix state, distance remaining and estimated time to arrival |
 | USB headset microphone and push-to-talk button | Capture audio through the USB audio interface and recognize a small English command vocabulary with Vosk | Headset reads distance, recognized objects or navigation status |
-| Device snapshot | Send JSON over outbound HTTPS to a Vercel API that stores authorized snapshots in MongoDB | Dashboard refreshes every six seconds and flags device updates older than 55 seconds |
+| Device snapshot | Send JSON over outbound HTTPS to a Vercel API that stores authorized snapshots in MongoDB | Dashboard polls every three seconds and flags device updates older than 55 seconds |
 
 ```mermaid
 flowchart TD
@@ -39,7 +40,7 @@ Use Raspberry Pi Imager to install **Raspberry Pi OS Lite (32-bit)** on the 32 G
 
 | Component | Pi connection |
 | --- | --- |
-| USB UVC camera | USB-A port. USB camera capture support must be integrated into the runtime, which currently opens a CSI camera through Picamera2. |
+| USB UVC camera | USB-A port. The tested camera is `/dev/video0`; select the matching V4L2 device if numbering changes. |
 | VL53L1X breakout | SDA GPIO2, pin 3. SCL GPIO3, pin 5. Verify the breakout supply and use 3.3 V I²C logic. GND to GND. |
 | NEO-6M breakout | GPS TX to Pi RX GPIO15, pin 10. Common GND. Follow the breakout supply specification and keep Pi GPIO at 3.3 V logic. GPS RX can stay disconnected for reading. |
 
@@ -94,7 +95,7 @@ Open the dashboard, select **Live device**, and use the production `CANE_VIEWER_
 
 ## 3. Run with hardware
 
-Power down before wiring or changing any hardware. Test with the cane fixed in position and known distances measured by a tape. Start with local range reporting, then add the camera, GPS and headset audio. The USB camera runtime integration remains pending.
+Power down before wiring or changing any hardware. Test with the cane fixed in position and known distances measured by a tape. Start with local range reporting, then add the USB camera, GPS and headset audio. Run the telemetry service under the regular device account with permission to access the camera, UART, I²C and audio devices.
 
 ```bash
 .venv/bin/python cane.py
@@ -113,36 +114,9 @@ With `--speak` the button announces navigation status. For push-to-talk, install
 
 Press the button and say **distance**, **objects** or **navigation**. To enable route estimates add `--route https://YOUR-WALKING-OSRM-HOST --destination LAT LON`, using an OSRM service configured with a foot routing profile. The destination is set when launching the program. Verify the endpoint with a known walk before using its ETA data. A driving-profile endpoint can return plausible but wrong walking estimates.
 
-## 4. Automatically send sensor readings to the website
-
-The production dashboard is `https://smart-cane-dashboard-delta.vercel.app`. Its telemetry API stores authenticated snapshots in MongoDB. The Pi service below sends the VL53L1X distance and GPS fix state every 10 seconds and retries after network interruptions. It does not upload camera frames or precise GPS coordinates. The USB camera is detected separately; USB camera inference is not enabled by this sensor-only service.
-
-On the Pi, clone the public repository and install the Python dependencies into the existing `vl53-env` environment:
-
-```bash
-git clone https://github.com/alihamdy135/smart-cane-dashboard.git ~/smart-cane-dashboard
-cd ~/smart-cane-dashboard
-~/vl53-env/bin/pip install adafruit-blinka adafruit-circuitpython-vl53l1x pyserial pynmea2
-```
-
-Keep the Vercel deployment protection enabled. In the Vercel project settings, create a **Protection Bypass for Automation** secret for the Pi. The installer asks for that secret and the production `CANE_DEVICE_KEY` without echoing either into the terminal. Then run:
-
-```bash
-sudo bash pi/install_sensor_telemetry.sh
-```
-
-The installer stores the credentials in `/etc/smart-cane.env` with owner-only access, grants the `capo` account the required I²C and serial device groups, and enables a systemd service at boot. Check startup and uploads with:
-
-```bash
-sudo systemctl status smart-cane-telemetry
-sudo journalctl -u smart-cane-telemetry -f
-```
-
-On the website, select **Live device** and enter the production `CANE_VIEWER_KEY`. The dashboard then polls for updates every six seconds. The Pi continues sending automatically whenever it reconnects to Wi-Fi.
-
 The default thresholds are for the prototype bench. Measure response and false alerts in shade, sunlight, with angled surfaces, and above/below the sensor beam. Check invalid range, camera unplugged, GPS no-fix and network loss states. With Wi-Fi disconnected the distance sensor and local audio warning path should still respond when audio is enabled. Choose thresholds with `--warn-cm` and `--stop-cm` after supervised testing. In bright light, out-of-range or rejected readings can produce **Range unknown**.
 
-## 5. Start the full runtime at boot
+## 4. Start at boot
 
 Copy the project to `/opt/blind-cane`, place the notebook bundle at `/opt/blind-cane/model`, and create the Python venv at its final path. Use a non-root service account with the hardware groups present on your image (typically `gpio`, `i2c`, `video`, `dialout`, `audio`, and sometimes `render`). Update `User=` in `pi/cane.service` to match that account. Add your tested command flags to `ExecStart=`.
 
@@ -159,6 +133,8 @@ Add the device key inside the environment file if cloud telemetry is wanted. For
 
 ## Verification record
 
-Record Pi board revision, OS build, USB camera and headset models, median/p95 camera processing time, range-to-audio latency, false alerts, GPS fix time and runtime on the power bank. Validate on labeled cane-height footage before using any benchmark result as a claims figure. Separate software bench checks from the hardware acceptance results.
+**Observed Pi 2 camera check (29 November 2026):** `/dev/video0` opened and returned a frame. One standalone detector run found `person` at 94.6% confidence and took 30,314.7 ms. This is one functional smoke check, not an accuracy benchmark. The latest frame is streamed separately from the model's analyzed frame so the displayed bounding box matches the frame used for inference. The age label is important: this Pi 2 result is delayed by about 30 seconds and is not real-time obstacle detection. Dashboard telemetry and camera upload logs reported HTTP 200 after the device key was configured.
+
+For a complete hardware validation, also record the Pi board revision, OS build, USB camera and headset models, median/p95 camera processing time over at least 30 frames, range-to-audio latency, false alerts, GPS fix time and runtime on the power bank. Validate on labeled cane-height footage before using any benchmark result as a claims figure. Separate software bench checks from the hardware acceptance results.
 
 References: [Raspberry Pi camera software](https://www.raspberrypi.com/documentation/accessories/camera-software.html), [Debian ARMHF OpenCV](https://packages.debian.org/trixie/armhf/python3-opencv), [VL53L1X datasheet](https://www.st.com/resource/en/datasheet/vl53l1x.pdf), [Adafruit VL53L1X API](https://docs.circuitpython.org/projects/vl53l1x/en/latest/api.html), [Ultralytics ONNX export](https://docs.ultralytics.com/integrations/onnx), [MongoDB Atlas integration with Vercel](https://www.mongodb.com/docs/atlas/reference/partner-integrations/vercel/).

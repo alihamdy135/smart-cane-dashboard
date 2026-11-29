@@ -1,3 +1,4 @@
+/home/alihamdi/.bash_profile: line 13: /home/alihamdi/.cargo/env: No such file or directory
 function must(condition) {
   if (!condition) throw new Error('invalid snapshot');
 }
@@ -70,6 +71,7 @@ export function sanitize(value) {
     audioState: choice(value.audioState, ['enabled', 'disabled', 'error']),
     audioMessage: spokenMessage(value.audioMessage ?? ''),
     inferenceMs: optional(value.inferenceMs, 0, 60000),
+    inferenceAgeMs: optional(value.inferenceAgeMs, 0, 3600000),
     detections: sanitizeDetections(value.detections, visionState),
   };
 }
