@@ -30,7 +30,6 @@ export function sanitize(value) {
   must(alert === (healthyRange ? distanceCm <= stopCm ? 'stop' : distanceCm <= warnCm ? 'caution' : 'clear' : 'unknown'));
   must(visionState === 'ready' || value.detections.length === 0);
   must(visionState === 'ready' || value.inferenceMs == null);
-  must(typeof value.vibration === 'boolean');
   const routeState = choice(value.routeState, ['inactive', 'waiting', 'ready', 'unavailable']);
   const gpsState = choice(value.gpsState, ['fixed', 'searching', 'unavailable', 'disabled']);
   const remainingM = optional(value.remainingM, 0, 10000000);
@@ -41,7 +40,7 @@ export function sanitize(value) {
     schema: 1,
     source: choice(value.source, ['bench', 'hardware']),
     rangeState, visionState, distanceCm, alert, warnCm, stopCm, routeState, gpsState,
-    remainingM, etaSec, vibration: value.vibration,
+    remainingM, etaSec,
     audioState: choice(value.audioState, ['enabled', 'disabled', 'error']),
     inferenceMs: optional(value.inferenceMs, 0, 60000),
     detections: value.detections.map((item) => {

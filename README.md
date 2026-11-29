@@ -1,10 +1,11 @@
 # Smart Cane
 
-Smart cane prototype for Raspberry Pi 2 Model B. The Pi runs object detection and reports range, GPS fix, route progress, and feedback states to a Next.js and MongoDB dashboard. Range-triggered vibration runs locally.
+Smart cane prototype for Raspberry Pi 2 Model B. The Pi runs object detection and reports range, GPS fix, route progress, and feedback states to a Next.js and MongoDB dashboard. Range alert states are local; optional spoken warnings use the headset. The tactile actuator and driver are excluded.
 
 - [Camera benchmark notebook](Smart_Cane_Kaggle.ipynb) and [local setup](#camera-benchmark)
 - [Next.js and MongoDB setup](dashboard/README.md)
 - [Raspberry Pi deployment guide](Raspberry_Pi_Deployment.md)
+- Automatic distance and GPS telemetry setup: run `sudo bash pi/install_sensor_telemetry.sh` on the Pi after configuring the Vercel device key and protection bypass secret.
 
 ## Camera benchmark
 

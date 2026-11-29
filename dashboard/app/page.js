@@ -52,7 +52,7 @@ function createDemo(index) {
     ...item, source: 'bench', rangeState: item.distanceCm === null ? 'unavailable' : 'ready',
     visionState: 'ready', inferenceMs: 278 + (index % 11) * 5, gpsState: 'fixed',
     audioState: 'enabled', routeState: 'ready', remainingM: Math.max(640, 1250 - index * 14),
-    etaSec: Math.max(470, 940 - index * 8), vibration: item.alert === 'stop' || item.alert === 'caution',
+    etaSec: Math.max(470, 940 - index * 8),
     warnCm: 150, stopCm: 80,
   };
 }
@@ -157,7 +157,7 @@ export default function Dashboard() {
       <article className={`metric ${alert}`}><div><Icon name="range"/> Obstacle distance</div><strong>{current?.distanceCm == null ? '—' : <>{Math.round(current.distanceCm)} <small>cm</small></>}</strong><span>{labels[alert]}</span></article>
       <article className="metric"><div><Icon name="camera"/> Vision inference</div><strong>{current?.inferenceMs == null ? '—' : <>{Math.round(current.inferenceMs)} <small>ms</small></>}</strong><span>{current?.visionState === 'ready' ? 'Latest camera frame' : 'Awaiting camera frame'}</span></article>
       <article className="metric"><div><Icon name="gps"/> Remaining route</div><strong>{distance(current?.remainingM)}</strong><span>{current?.etaSec == null ? 'ETA unavailable' : `ETA ${Math.ceil(current.etaSec / 60)} min`}</span></article>
-      <article className="metric"><div><Icon name="pulse"/> Alert output</div><strong>{current ? current.vibration ? 'Active' : 'Standby' : '—'}</strong><span>{current?.vibration ? 'Vibration requested' : 'Vibration motor'}</span></article>
+      <article className="metric"><div><Icon name="sound"/> Audio system</div><strong>{pretty(current?.audioState)}</strong><span>Configured headset output state</span></article>
     </section>
 
     <div className="panels">
@@ -180,7 +180,7 @@ export default function Dashboard() {
         <div className="pipeline">
           <div className="pipelineStep"><div className="stepIcon"><Icon name="range"/></div><div><h3>Sensor input</h3><Status label="Distance sensor" value={pretty(current?.rangeState)}/><Status label="GPS fix" value={pretty(current?.gpsState)}/></div></div>
           <div className="pipelineStep"><div className="stepIcon"><Icon name="camera"/></div><div><h3>On-device processing</h3><Status label="Object detector" value={pretty(current?.visionState)}/><Status label="Route status" value={pretty(current?.routeState)}/></div></div>
-          <div className="pipelineStep"><div className="stepIcon"><Icon name="sound"/></div><div><h3>User feedback</h3><Status label="Vibration requested" value={current ? current.vibration ? 'Yes' : 'No' : '—'}/><Status label="Voice output" value={pretty(current?.audioState)}/></div></div>
+          <div className="pipelineStep"><div className="stepIcon"><Icon name="sound"/></div><div><h3>User feedback</h3><Status label="Voice output" value={pretty(current?.audioState)}/></div></div>
         </div>
       </section>
     </div>
