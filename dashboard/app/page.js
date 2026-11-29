@@ -61,7 +61,8 @@ function cameraStatus(visionState, detections) {
   return 'Camera detection unavailable';
 }
 function speakerStatus(audioState) {
-  return audioState === 'enabled' ? 'Enabled' : 'Disabled';
+  // The Pi reports "error" when a playback attempt fails; speech output remains enabled/configured.
+  return audioState && audioState !== 'disabled' ? 'Enabled' : 'Disabled';
 }
 function Status({ label, value }) {
   return <div className="statusRow"><span>{label}</span><strong>{value}</strong></div>;
