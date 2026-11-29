@@ -11,6 +11,7 @@ import signal
 import subprocess
 import threading
 import time
+import urllib.error
 import urllib.request
 import wave
 from pathlib import Path
@@ -220,9 +221,20 @@ def usb_camera_loop(state, device):
     while not STOPPING.is_set():
         camera = cv2.VideoCapture(device, cv2.CAP_V4L2)
         try:
-            camera.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
             camera.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
             camera.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+            if camera.isOpened() and not camera.set(
+                cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"YUYV")
+            ):
+                LOG.warning("USB camera rejected YUYV; requesting MJPEG")
+                camera.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+            if camera.isOpened():
+                fourcc = int(camera.get(cv2.CAP_PROP_FOURCC))
+                pixel_format = bytes((fourcc >> shift) & 255 for shift in (0, 8, 16, 24))
+                LOG.info("USB camera %s opened: %dx%d %s", device,
+                         camera.get(cv2.CAP_PROP_FRAME_WIDTH),
+                         camera.get(cv2.CAP_PROP_FRAME_HEIGHT),
+                         pixel_format.decode("ascii", errors="replace"))
             camera.set(cv2.CAP_PROP_BUFFERSIZE, 1)
             while camera.isOpened() and not STOPPING.is_set():
                 started = time.monotonic()
@@ -248,6 +260,7 @@ def camera_upload_loop(state, config):
     import cv2
 
     last_frame = None
+    last_logged = None
     while not STOPPING.is_set():
         with state.lock:
             sample = state.camera_frame
@@ -258,8 +271,13 @@ def camera_upload_loop(state, config):
             ok, jpeg = cv2.imencode(".jpg", preview, [cv2.IMWRITE_JPEG_QUALITY, 55])
             if ok and jpeg.nbytes < 70000:
                 try:
-                    upload(config, {"jpeg": base64.b64encode(jpeg).decode("ascii")}, "?view=camera")
+                    status = upload(config, {"jpeg": base64.b64encode(jpeg).decode("ascii")}, "?view=camera")
+                    now = time.monotonic()
+                    if last_logged is None or now - last_logged >= 60:
+                        LOG.info("Camera upload HTTP %s", status)
+                        last_logged = now
                 except OSError as exc:
+                    last_logged = None
                     LOG.warning("Camera upload unavailable (%s)", exc)
         STOPPING.wait(1)
 
@@ -331,8 +349,13 @@ def upload(config, data, suffix=""):
     request = urllib.request.Request(
         config.url.rstrip("/") + "/api/telemetry" + suffix,
         data=json.dumps(data, allow_nan=False).encode(), headers=headers)
-    with urllib.request.urlopen(request, timeout=6) as response:
-        return response.status
+    try:
+        with urllib.request.urlopen(request, timeout=6) as response:
+            return response.status
+    except urllib.error.HTTPError as error:
+        with error:
+            response_type = error.headers.get_content_type()
+            raise OSError(f"HTTP {error.code} ({response_type})") from None
 
 
 def telemetry_loop(state, config):
