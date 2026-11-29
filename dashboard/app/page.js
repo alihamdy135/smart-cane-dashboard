@@ -51,6 +51,15 @@ function gpsPosition(latitude, longitude) {
     ? `${latitude.toFixed(5)}, ${longitude.toFixed(5)}`
     : 'No fix';
 }
+function cameraStatus(visionState, detections) {
+  if (visionState === 'ready') {
+    const objects = [...new Set(detections.map((item) => item.label))];
+    return objects.length ? `Object detected: ${objects.join(', ')}` : 'No object detected';
+  }
+  if (visionState === 'disabled') return 'Object detection disabled';
+  if (visionState === 'starting') return 'Object detection starting';
+  return 'Camera detection unavailable';
+}
 function Status({ label, value }) {
   return <div className="statusRow"><span>{label}</span><strong>{value}</strong></div>;
 }
@@ -75,6 +84,8 @@ const histories = [
   ] },
   { title: 'Speaker history', columns: [
     ['Obstacle state', (row) => labels[row.alert]],
+    ['Camera state', (row) => cameraStatus(row.visionState, row.detections)],
+    ['Spoken message', (row) => row.audioMessage || '—'],
     ['Speaker', (row) => pretty(row.audioState)],
   ] },
 ];
@@ -200,7 +211,15 @@ export default function Dashboard() {
   const activity = mode === 'demo' ? Array.from({ length: Math.min(6, frame + 1) },
     (_, index) => ({ ...createDemo(frame - index), time: 'Frame ' + (frame - index + 1) })) : events;
   const alert = current?.alert ?? 'unknown';
-  const detections = current?.detections ?? [];
+  const detections = mode === 'live' && preview
+    ? preview.detections ?? []
+    : current?.detections ?? [];
+  const visionState = mode === 'live' && preview
+    ? preview.visionState
+    : current?.visionState;
+  const detectionState = cameraStatus(visionState, detections);
+  const detectionsText = detections.map((object) =>
+    `${object.label} ${Math.round(object.confidence * 100)}%`).join(' · ');
   const stage = mode === 'demo' ? 'Simulated feed' : stale ? 'Connection stale' :
     current ? current.source === 'bench' ? 'Bench device online' : 'Cane online' :
     error ? 'Connection error' : viewerKey ? 'Waiting for device' : 'Live disconnected';
@@ -265,30 +284,43 @@ export default function Dashboard() {
       </article>
       <article className="metric">
         <div><Icon name="camera"/> Camera vision</div>
-        <strong>{detections.length ? `${detections.length} detected` : pretty(current?.visionState)}</strong>
+        <strong className="cameraMetricValue">{detections.length ? `${detections.length} detected` : detectionState}</strong>
+        <span>{detectionState}</span>
         <span>Frame capture {milliseconds(current?.cameraCaptureMs)}</span>
-        <span>Inference {milliseconds(current?.inferenceMs)}</span>
+        <span>Inference {milliseconds(preview?.inferenceMs ?? current?.inferenceMs)}</span>
       </article>
       <article className="metric">
         <div><Icon name="sound"/> Speaker output</div>
         <strong>{pretty(current?.audioState)}</strong>
-        <span>{labels[alert]}</span>
+        <span>{labels[alert]} · {detectionState}</span>
+        <span className="speakerMessage">{current?.audioMessage || 'Waiting for a spoken status update'}</span>
       </article>
     </section>
 
     <section className="panel vision">
       <div className="panelHeading">
         <div><h2>{mode === 'demo' ? 'Vision demo' : 'Live camera'}</h2>
-          <p>{mode === 'demo' ? 'Simulated detections' : preview ? `Frame received at ${time(preview.receivedAt)}` : 'Waiting for a USB camera frame'}</p>
+          <p>{mode === 'demo' ? 'Simulated detections' : `${preview ? `Frame received at ${time(preview.receivedAt)}` : 'Waiting for a USB camera frame'} · ${detectionState}`}</p>
         </div>
         {mode === 'demo' && <button className="secondary" onClick={() => setPaused(!paused)}>{paused ? 'Resume demo' : 'Pause demo'}</button>}
       </div>
       {mode === 'live' && viewerKey && preview
-        ? <img className="liveCamera" src={`data:image/jpeg;base64,${preview.jpeg}`} alt="Live view from the smart cane camera"/>
+        ? <div className="liveCameraFrame">
+          <img className="liveCamera" src={`data:image/jpeg;base64,${preview.jpeg}`} alt="Live view from the smart cane camera"/>
+          <div className="liveDetectionBoxes" aria-hidden="true">
+            {detections.map(({ box, label, confidence }, index) => {
+              const [left, top, right, bottom] = box;
+              return <div key={`${label}-${index}`} className={`box box${index % 3}`} style={{
+                left: left * 100 + '%', top: top * 100 + '%',
+                width: (right - left) * 100 + '%', height: (bottom - top) * 100 + '%',
+              }}><span>{label} {Math.round(confidence * 100)}%</span></div>;
+            })}
+          </div>
+        </div>
         : <div className="frame">
           {mode === 'demo' && detections.map(({ box, label, confidence }, index) => {
             const [left, top, right, bottom] = box;
-            return <div key={label} className={`box box${index % 3}`} style={{
+            return <div key={`${label}-${index}`} className={`box box${index % 3}`} style={{
               left: left * 100 + '%', top: top * 100 + '%',
               width: (right - left) * 100 + '%', height: (bottom - top) * 100 + '%',
             }}><span>{label} {Math.round(confidence * 100)}%</span></div>;
@@ -296,7 +328,7 @@ export default function Dashboard() {
           {(mode === 'live' || !detections.length) &&
             <span className="emptyFrame">{mode === 'demo' ? 'No simulated detections' : 'No recent camera frame'}</span>}
         </div>}
-      <div className="frameFoot"><span>{detections.map((object) => `${object.label} ${Math.round(object.confidence * 100)}%`).join(' · ') || 'No detections reported'}</span>
+      <div className="frameFoot"><span>{mode === 'live' ? `${detectionState}${detectionsText ? ` · ${detectionsText}` : ''}` : detectionsText || detectionState}</span>
         <span>{lastSeen && mode === 'live' ? `Sensors updated ${time(lastSeen)}` : ''}</span></div>
     </section>
 

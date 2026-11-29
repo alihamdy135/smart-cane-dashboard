@@ -17,6 +17,23 @@ function label(value) {
   return value;
 }
 
+function spokenMessage(value) {
+  must(typeof value === 'string' && value.length <= 240);
+  return value;
+}
+
+export function sanitizeDetections(value, visionState) {
+  must(Array.isArray(value) && value.length <= 8);
+  choice(visionState, ['starting', 'ready', 'unavailable', 'disabled']);
+  must(visionState === 'ready' || value.length === 0);
+  return value.map((item) => {
+    must(Array.isArray(item.box) && item.box.length === 4);
+    const [x1, y1, x2, y2] = item.box.map((part) => number(part, 0, 1));
+    must(x1 < x2 && y1 < y2);
+    return { label: label(item.label), confidence: number(item.confidence, 0, 1), box: [x1, y1, x2, y2] };
+  });
+}
+
 export function sanitize(value) {
   must(value && value.schema === 1 && Array.isArray(value.detections) && value.detections.length <= 8);
   const rangeState = choice(value.rangeState, ['ready', 'unavailable']);
@@ -51,12 +68,8 @@ export function sanitize(value) {
     cameraCaptureMs: optional(value.cameraCaptureMs, 0, 60000),
     remainingM, etaSec,
     audioState: choice(value.audioState, ['enabled', 'disabled', 'error']),
+    audioMessage: spokenMessage(value.audioMessage ?? ''),
     inferenceMs: optional(value.inferenceMs, 0, 60000),
-    detections: value.detections.map((item) => {
-      must(Array.isArray(item.box) && item.box.length === 4);
-      const [x1, y1, x2, y2] = item.box.map((part) => number(part, 0, 1));
-      must(x1 < x2 && y1 < y2);
-      return { label: label(item.label), confidence: number(item.confidence, 0, 1), box: [x1, y1, x2, y2] };
-    }),
+    detections: sanitizeDetections(value.detections, visionState),
   };
 }

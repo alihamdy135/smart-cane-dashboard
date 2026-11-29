@@ -5,6 +5,12 @@
 
 .gpsMetric strong{font-size:21px;overflow-wrap:anywhere}
 .liveCamera{display:block;width:min(100%,720px);margin:0 auto;border-radius:9px}
+.liveCameraFrame{position:relative;width:min(100%,720px);margin:0 auto;overflow:hidden;border-radius:9px}
+.liveCameraFrame .liveCamera{width:100%;margin:0}
+.liveDetectionBoxes{position:absolute;inset:0;pointer-events:none}
+.cameraMetricValue{font-size:21px!important;overflow-wrap:anywhere}
+.speakerMessage{line-height:1.35;overflow-wrap:anywhere}
+.liveCameraFrame .box span{max-width:calc(100vw - 64px);overflow:hidden;text-overflow:ellipsis}
 .activity summary{cursor:pointer;font-weight:650}
 .activity summary .tag{margin-left:8px}
 .activity[open] summary{margin-bottom:12px}

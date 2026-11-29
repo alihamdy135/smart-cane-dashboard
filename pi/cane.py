@@ -19,6 +19,9 @@ from pathlib import Path
 LOG = logging.getLogger("cane")
 STOPPING = threading.Event()
 SPEECH = queue.Queue(maxsize=2)
+ANNOUNCEMENT_LOCK = threading.Lock()
+LAST_ANNOUNCEMENT_SIGNATURE = None
+LAST_ANNOUNCEMENT_AT = 0.0
 
 
 class State:
@@ -41,6 +44,7 @@ class State:
             "routeState": "waiting" if config.route else "inactive",
             "remainingM": None, "etaSec": None,
             "audioState": "enabled" if config.speak else "disabled",
+            "audioMessage": "",
         }
 
     def update(self, **values):
@@ -112,7 +116,7 @@ def audio_loop(state, config):
                                  capture_output=True, timeout=7, check=True).stdout
             subprocess.run(["aplay", "-q", "-D", config.playback_device], input=pcm,
                            timeout=10, check=True)
-            state.update(audioState="enabled")
+            state.update(audioState="enabled", audioMessage=text)
         except (OSError, subprocess.SubprocessError):
             state.update(audioState="error")
             LOG.warning("Audio playback failed")
@@ -205,6 +209,7 @@ def vision_loop(state, config):
                     frame = camera.capture_array("main")
                 detections, latency = detector.predict(frame)
                 state.update(visionState="ready", detections=detections, inferenceMs=latency)
+                announce_live_status(state, config)
                 if STOPPING.wait(config.vision_interval):
                     break
         finally:
@@ -212,6 +217,7 @@ def vision_loop(state, config):
                 camera.close()
     except Exception:
         state.update(visionState="unavailable", detections=[], inferenceMs=None)
+        announce_live_status(state, config)
         LOG.exception("Vision unavailable")
 
 
@@ -268,10 +274,17 @@ def camera_upload_loop(state, config):
             last_frame, frame = sample
             height, width = frame.shape[:2]
             preview = cv2.resize(frame, (320, max(1, round(height * 320 / width))))
+            current = state.snapshot()
+            detections = current["detections"] if current["visionState"] == "ready" else []
             ok, jpeg = cv2.imencode(".jpg", preview, [cv2.IMWRITE_JPEG_QUALITY, 55])
             if ok and jpeg.nbytes < 70000:
                 try:
-                    status = upload(config, {"jpeg": base64.b64encode(jpeg).decode("ascii")}, "?view=camera")
+                    status = upload(config, {
+                        "jpeg": base64.b64encode(jpeg).decode("ascii"),
+                        "visionState": current["visionState"],
+                        "detections": detections,
+                        "inferenceMs": current["inferenceMs"],
+                    }, "?view=camera")
                     now = time.monotonic()
                     if last_logged is None or now - last_logged >= 60:
                         LOG.info("Camera upload HTTP %s", status)
@@ -367,6 +380,58 @@ def telemetry_loop(state, config):
         STOPPING.wait(config.telemetry_interval)
 
 
+def announce_live_status(state, config):
+    global LAST_ANNOUNCEMENT_SIGNATURE, LAST_ANNOUNCEMENT_AT
+
+    current = state.snapshot()
+    detections = current["detections"] if current["visionState"] == "ready" else []
+    objects = tuple(dict.fromkeys(item["label"] for item in detections))[:3]
+    signature = (current["alert"], current["visionState"], objects)
+    now = time.monotonic()
+    if current["alert"] == "unknown" and current["visionState"] == "starting":
+        return
+    with ANNOUNCEMENT_LOCK:
+        if signature == LAST_ANNOUNCEMENT_SIGNATURE:
+            return
+        if signature != getattr(announce_live_status, "pending", None):
+            announce_live_status.pending = signature
+            announce_live_status.pending_since = now
+        urgent = current["alert"] == "stop"
+        if not urgent and now - announce_live_status.pending_since < 0.75:
+            return
+        if not urgent and LAST_ANNOUNCEMENT_AT and now - LAST_ANNOUNCEMENT_AT < 2.5:
+            return
+
+        parts = []
+        distance = current["distanceCm"]
+        if current["alert"] == "stop":
+            parts.append(f"Stop. Close obstacle, {round(distance)} centimeters." if distance is not None
+                         else "Stop. Close obstacle.")
+        elif current["alert"] == "caution":
+            parts.append(f"Caution. Obstacle {round(distance)} centimeters away." if distance is not None
+                         else "Caution. Obstacle ahead.")
+        elif current["alert"] == "clear":
+            parts.append(f"Obstacle range clear at {round(distance)} centimeters." if distance is not None
+                         else "Obstacle range clear.")
+        else:
+            parts.append("Obstacle distance sensor unavailable.")
+
+        vision = current["visionState"]
+        if vision == "ready":
+            parts.append("Camera detects " + ", ".join(objects) + "." if objects
+                         else "Camera detects no recognized objects.")
+        elif vision == "unavailable":
+            parts.append("Camera detection unavailable.")
+        elif vision == "disabled":
+            parts.append("Camera object detection is disabled.")
+        else:
+            parts.append("Camera detection is starting.")
+
+        LAST_ANNOUNCEMENT_SIGNATURE = signature
+        LAST_ANNOUNCEMENT_AT = now
+    announce(" ".join(parts), config)
+
+
 def ranges(config, state):
     import board
     import adafruit_vl53l1x
@@ -377,9 +442,6 @@ def ranges(config, state):
     sensor.start_ranging()
     last_valid = 0
     distance = None
-    previous = None
-    pending = None
-    pending_since = 0
     interval = None
     try:
         while not STOPPING.wait(0.025):
@@ -400,19 +462,10 @@ def ranges(config, state):
                 distance = None
                 last_valid = 0
             alert = range_alert(distance, config)
-            if alert != pending:
-                pending, pending_since = alert, now
-            if alert != previous and (alert == "stop" or now - pending_since >= 0.20):
-                announce({
-                    "unknown": "Range sensor unavailable.",
-                    "stop": "Stop. Close obstacle.",
-                    "caution": "Caution. Obstacle ahead.",
-                    "clear": "Range clear.",
-                }[alert], config)
-                previous = alert
             state.update(rangeState="ready" if distance is not None else "unavailable",
                          distanceCm=distance, alert=alert,
                          rangeIntervalMs=interval if distance is not None else None)
+            announce_live_status(state, config)
     finally:
         sensor.stop_ranging()
 

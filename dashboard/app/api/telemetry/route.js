@@ -1,6 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { cameraCollection, telemetryCollection } from '../../../lib/mongodb.mjs';
-import { sanitize } from './schema.mjs';
+import { sanitize, sanitizeDetections } from './schema.mjs';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -26,7 +26,11 @@ export async function GET(request) {
     if (cameraRequest(request)) {
       const frame = await (await cameraCollection()).findOne({ _id: 'latest' });
       return send(frame && Date.now() - frame.receivedAt.getTime() < 8000
-        ? { jpeg: frame.jpeg, receivedAt: frame.receivedAt } : { jpeg: null });
+        ? {
+          jpeg: frame.jpeg, receivedAt: frame.receivedAt,
+          detections: frame.detections ?? [], visionState: frame.visionState ?? 'starting',
+          inferenceMs: frame.inferenceMs ?? null,
+        } : { jpeg: null, detections: [], visionState: 'unavailable', inferenceMs: null });
     }
     const collection = await telemetryCollection();
     const history = await collection.find({}, { projection: { _id: 0 } })
@@ -50,6 +54,9 @@ export async function POST(request) {
   const decoder = new TextDecoder();
   let snapshot;
   let jpeg;
+  let detections;
+  let visionState;
+  let inferenceMs;
   try {
     while (true) {
       const { done, value } = await reader.read();
@@ -72,6 +79,12 @@ export async function POST(request) {
           bytes.at(-2) !== 255 || bytes.at(-1) !== 217) {
         return send({ error: 'Expected a JPEG frame.' }, 400);
       }
+      visionState = payload?.visionState ?? 'starting';
+      detections = sanitizeDetections(payload?.detections ?? [], visionState);
+      inferenceMs = payload?.inferenceMs ?? null;
+      if (inferenceMs !== null && (!Number.isFinite(inferenceMs) || inferenceMs < 0 || inferenceMs > 60000)) {
+        throw new Error('Invalid inference time.');
+      }
     } else {
       snapshot = sanitize(payload);
     }
@@ -82,7 +95,7 @@ export async function POST(request) {
     const receivedAt = new Date();
     if (camera) {
       await (await cameraCollection()).updateOne({ _id: 'latest' },
-        { $set: { jpeg, receivedAt } }, { upsert: true });
+        { $set: { jpeg, detections, visionState, inferenceMs, receivedAt } }, { upsert: true });
     } else {
       await (await telemetryCollection()).insertOne({ snapshot, receivedAt });
     }
