@@ -58,7 +58,7 @@ function createDemo(index) {
 }
 
 export default function Dashboard() {
-  const [mode, setMode] = useState('demo');
+  const [mode, setMode] = useState('live');
   const [frame, setFrame] = useState(0);
   const [paused, setPaused] = useState(false);
   const [inputKey, setInputKey] = useState('');
@@ -68,6 +68,18 @@ export default function Dashboard() {
   const [events, setEvents] = useState([]);
   const [lastSeen, setLastSeen] = useState(null);
   const [now, setNow] = useState(0);
+
+  useEffect(() => {
+    try {
+      const savedKey = sessionStorage.getItem('cane-dashboard-viewer-key');
+      if (savedKey) {
+        setInputKey(savedKey);
+        setViewerKey(savedKey);
+      }
+    } catch {
+      // The dashboard remains usable when browser storage is unavailable.
+    }
+  }, []);
 
   useEffect(() => {
     if (mode !== 'demo' || paused) return;
@@ -137,7 +149,13 @@ export default function Dashboard() {
 
     {mode === 'live' && <form className="connectForm" onSubmit={(event) => {
       event.preventDefault();
-      if (inputKey.trim() === viewerKey) return;
+      const nextKey = inputKey.trim();
+      if (!nextKey || nextKey === viewerKey) return;
+      try {
+        sessionStorage.setItem('cane-dashboard-viewer-key', nextKey);
+      } catch {
+        // Keep the key in component state if session storage is unavailable.
+      }
       setLive(null);
       setLastSeen(null);
       setEvents([]);
@@ -145,9 +163,15 @@ export default function Dashboard() {
       setViewerKey(inputKey.trim());
     }}>
       <label htmlFor="key">Dashboard key</label>
+      <p className="connectHint">Live readings reconnect automatically in this browser session after you connect once.</p>
       <input id="key" type="password" value={inputKey} onChange={(event) => setInputKey(event.target.value)} autoComplete="off" required />
       <button type="submit">Connect</button>
       {viewerKey && <button type="button" className="secondary" onClick={() => {
+        try {
+          sessionStorage.removeItem('cane-dashboard-viewer-key');
+        } catch {
+          // Ignore unavailable browser storage.
+        }
         setViewerKey(''); setInputKey(''); setLive(null); setLastSeen(null); setEvents([]); setError('');
       }}>Disconnect</button>}
       {error && <span role="alert" className="formError">{error}</span>}
