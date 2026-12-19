@@ -7,13 +7,13 @@ fi
 
 service_user="${SUDO_USER:-}"
 if [[ -z "$service_user" || "$service_user" == "root" ]]; then
-  echo "Run this script with sudo from the normal Pi account (for example: sudo bash pi/install_sensor_telemetry.sh)." >&2
+  echo "Run this script with sudo from the normal Pi account (for example: sudo bash pi_scripts/install_sensor_telemetry.sh)." >&2
   exit 1
 fi
 
 user_home="$(getent passwd "$service_user" | cut -d: -f6)"
 repo_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-pi_dir="$repo_dir/pi"
+pi_dir="$repo_dir/pi_scripts"
 venv="$user_home/vl53-env"
 if [[ ! -x "$venv/bin/python" ]]; then
   echo "Python environment not found at $venv. Create the vl53-env environment first." >&2

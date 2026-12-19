@@ -1,6 +1,6 @@
 # Smart Cane | Raspberry Pi 2 Model B deployment
 
-Project source is `Cap.pdf`. Configure the dashboard using [the Next.js and MongoDB setup](dashboard/README.md).
+This guide covers the Raspberry Pi runtime. Configure the web dashboard using [the Next.js and MongoDB setup](../backend_frontend/dashboard/README.md).
 
 ## Inputs and outputs
 
@@ -67,10 +67,10 @@ The selected headset uses USB audio. Confirm the device is detected with `arecor
 
 ## 2. Run the detector and bench telemetry
 
-Run **Smart_Cane_Kaggle.ipynb** locally or on Kaggle after installing or attaching COCO 2017. Extract `cane_pi_bundle.zip` into a folder called `model/` beside `pi/`. Transfer the package and an example JPG to the Pi. Start from the extracted project folder:
+Run **[the training notebook](../model_training/Smart_Cane_Kaggle.ipynb)** locally or on Kaggle after installing or attaching COCO 2017. Export `cane_pi_bundle.zip` from the notebook and extract it as `model/` at the repository root (or at `/opt/blind-cane/model` on the Pi). Transfer an example JPG to the Pi. Start in the Raspberry Pi scripts folder:
 
 ```bash
-cd pi
+cd pi_scripts
 python3 -m venv --system-site-packages .venv
 .venv/bin/pip install adafruit-blinka adafruit-circuitpython-vl53l1x pynmea2
 .venv/bin/python -c 'import cv2; print(cv2.__version__)'
@@ -117,12 +117,12 @@ The default thresholds are for the prototype bench. Measure response and false a
 
 ## 4. Start at boot
 
-Copy the project to `/opt/blind-cane`, place the notebook bundle at `/opt/blind-cane/model`, and create the Python venv at its final path. Use a non-root service account with the hardware groups present on your image (typically `gpio`, `i2c`, `video`, `dialout`, `audio`, and sometimes `render`). Update `User=` in `pi/cane.service` to match that account. Add your tested command flags to `ExecStart=`.
+Copy the project to `/opt/blind-cane`, place the notebook bundle at `/opt/blind-cane/model`, and create the Python venv at its final path. Use a non-root service account with the hardware groups present on your image (typically `gpio`, `i2c`, `video`, `dialout`, `audio`, and sometimes `render`). Update `User=` in `pi_scripts/cane.service` to match that account. Because the checked-in unit uses absolute paths, update its `WorkingDirectory=` and `ExecStart=` paths to the Pi's actual `pi_scripts/` location. Add your tested command flags to `ExecStart=`.
 
 ```bash
-sudo install -m 600 pi/smart-cane.env.example /etc/smart-cane.env
+sudo install -m 600 pi_scripts/smart-cane.env.example /etc/smart-cane.env
 sudoedit /etc/smart-cane.env
-sudo install -m 644 pi/cane.service /etc/systemd/system/cane.service
+sudo install -m 644 pi_scripts/cane.service /etc/systemd/system/cane.service
 sudo systemctl daemon-reload
 sudo systemctl enable --now cane
 journalctl -u cane -f

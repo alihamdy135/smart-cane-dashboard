@@ -12,6 +12,6 @@ The server creates its collection and indexes on first use. The device sends `PO
 
 ## Vercel
 
-Import the GitHub repository as a Next.js project with `dashboard` as the root directory. Set `MONGODB_URI`, optional `MONGODB_DB`, `CANE_DEVICE_KEY`, and `CANE_VIEWER_KEY` as server-side environment variables for production. Attach your database and check that the deployment can reach it. Redeploy after adding the variables. Set the Pi's `CANE_DASHBOARD_URL` to that deployment's HTTPS URL.
+Import the GitHub repository as a Next.js project with `backend_frontend/dashboard` as the root directory. Set `MONGODB_URI`, optional `MONGODB_DB`, `CANE_DEVICE_KEY`, and `CANE_VIEWER_KEY` as server-side environment variables for production. Attach your database and check that the deployment can reach it. Redeploy after adding the variables. Set the Pi's `CANE_DASHBOARD_URL` to that deployment's HTTPS URL.
 
-See [the Pi deployment guide](../Raspberry_Pi_Deployment.md) for bench and hardware tests.
+See [the Pi deployment guide](../../pi_scripts/DEPLOYMENT.md) for bench and hardware tests.
